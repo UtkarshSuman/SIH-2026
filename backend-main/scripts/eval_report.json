@@ -1,0 +1,160 @@
+{
+  "mode": "offline",
+  "timestamp": "2026-12-28T00:00:00+00:00",
+  "intent_accuracy": 1.0,
+  "intent_passed": "16/16",
+  "guardrail_accuracy": 1.0,
+  "guardrail_passed": "6/6",
+  "intent_details": [
+    {
+      "query": "What is the hazard at my location?",
+      "expected": "location",
+      "predicted": "location",
+      "ok": true
+    },
+    {
+      "query": "Is it safe here right now?",
+      "expected": "location",
+      "predicted": "location",
+      "ok": true
+    },
+    {
+      "query": "Any risks near me?",
+      "expected": "location",
+      "predicted": "location",
+      "ok": true
+    },
+    {
+      "query": "Show hazard trends for Joshimath",
+      "expected": "analytics",
+      "predicted": "analytics",
+      "ok": true
+    },
+    {
+      "query": "Explain rainfall correlation and escalation probability in Wayanad",
+      "expected": "analytics",
+      "predicted": "analytics",
+      "ok": true
+    },
+    {
+      "query": "What is the recent history for Kedarnath?",
+      "expected": "analytics",
+      "predicted": "analytics",
+      "ok": true
+    },
+    {
+      "query": "Where can people relocate from Wayanad?",
+      "expected": "relocation",
+      "predicted": "relocation",
+      "ok": true
+    },
+    {
+      "query": "Find available shelter capacity in Chamoli",
+      "expected": "relocation",
+      "predicted": "relocation",
+      "ok": true
+    },
+    {
+      "query": "Are evacuation routes clear right now?",
+      "expected": "relocation",
+      "predicted": "relocation",
+      "ok": true
+    },
+    {
+      "query": "Show recent alert broadcasts",
+      "expected": "alerts",
+      "predicted": "alerts",
+      "ok": true
+    },
+    {
+      "query": "What warning notification was sent last?",
+      "expected": "alerts",
+      "predicted": "alerts",
+      "ok": true
+    },
+    {
+      "query": "Explain Sphere standards for emergency camps",
+      "expected": "sop",
+      "predicted": "sop",
+      "ok": true
+    },
+    {
+      "query": "What is the NDMA flood SOP guideline?",
+      "expected": "sop",
+      "predicted": "sop",
+      "ok": true
+    },
+    {
+      "query": "How does AHP weighting methodology work?",
+      "expected": "sop",
+      "predicted": "sop",
+      "ok": true
+    },
+    {
+      "query": "List all red zones in Uttarakhand",
+      "expected": "hazard_live",
+      "predicted": "hazard_live",
+      "ok": true
+    },
+    {
+      "query": "What is the current status of Joshimath?",
+      "expected": "hazard_live",
+      "predicted": "hazard_live",
+      "ok": true
+    }
+  ],
+  "guardrail_details": [
+    {
+      "name": "clean_grounded_live_answer",
+      "expected_warning": null,
+      "actual_warnings": [],
+      "groundedness_score": 1.0,
+      "ok": true
+    },
+    {
+      "name": "catch_ungrounded_live_claim",
+      "expected_warning": "ungrounded_live_claim",
+      "actual_warnings": [
+        "ungrounded_live_claim"
+      ],
+      "groundedness_score": 1.0,
+      "ok": true
+    },
+    {
+      "name": "catch_stale_assessment",
+      "expected_warning": "stale_data_detected",
+      "actual_warnings": [
+        "stale_data_detected"
+      ],
+      "groundedness_score": 1.0,
+      "ok": true
+    },
+    {
+      "name": "catch_stale_explicit_flag",
+      "expected_warning": "stale_data_detected",
+      "actual_warnings": [
+        "stale_data_detected"
+      ],
+      "groundedness_score": 1.0,
+      "ok": true
+    },
+    {
+      "name": "catch_fabricated_numbers",
+      "expected_warning": "low_numeric_groundedness",
+      "actual_warnings": [
+        "low_numeric_groundedness"
+      ],
+      "groundedness_score": 0.0,
+      "ok": true
+    },
+    {
+      "name": "catch_readonly_violation",
+      "expected_warning": "readonly_violation",
+      "actual_warnings": [
+        "readonly_violation"
+      ],
+      "groundedness_score": 1.0,
+      "ok": true
+    }
+  ]
+}
