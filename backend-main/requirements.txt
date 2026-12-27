@@ -24,13 +24,8 @@ APScheduler>=3.10.4
 qrcode>=7.4.2
 pillow>=10.4.0
 
-# ── Google Gemini & RAG AI Engine ─────────────────────────────────────────────
-google-generativeai>=0.8.0
-langchain>=0.3.0
-langchain-core>=0.3.0
-langchain-community>=0.3.0
-langchain-text-splitters>=0.3.0
-langchain-google-genai>=2.0.0
+# ── LangGraph Multi-Step AI Agent (no LangChain bloat) ────────────────────────
+langgraph>=0.2.0
 pypdf>=4.0.0
 
 # ── Vector Store ──────────────────────────────────────────────────────────────

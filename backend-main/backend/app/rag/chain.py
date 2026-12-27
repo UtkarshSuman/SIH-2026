@@ -333,6 +333,14 @@ async def prepare_rag_stream(
             "check the nearest monitored hazard zone(s) in the live database. Always "
             "mention how far away the nearest monitored zone is in km."
         )
+    else:
+        location_block = (
+            "\n\nUser GPS Location: NOT shared.\n"
+            "If the user asks about hazards at their current location, do NOT ask them "
+            "to manually type latitude/longitude coordinates. Briefly explain that "
+            "location access is off and ask them to allow location access when prompted "
+            "(or name their city/district/state) so you can check live hazards."
+        )
 
     system_prompt = f"{SYSTEM_PROMPT}{location_block}\n\nDocument context:\n{context}"
 

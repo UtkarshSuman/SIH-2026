@@ -21,7 +21,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.deps import verify_api_key
 from app.core.config import settings
-from app.rag.models import RagDocumentLog, SessionLocal, ensure_table
+from app.rag.db import sb_delete, sb_get, sb_post
 from app.schemas.rag import (
     ChatRequest,
     IngestRequest,
@@ -40,16 +40,11 @@ router = APIRouter(dependencies=[Depends(verify_api_key)])
 @router.get("/rag/status")
 async def rag_status():
     doc_count = 0
-    if SessionLocal is not None:
-        db = None
-        try:
-            db = SessionLocal()
-            doc_count = db.query(RagDocumentLog).count()
-        except Exception:
-            doc_count = 0
-        finally:
-            if db:
-                db.close()
+    try:
+        rows = sb_get("rag_document_log", {"select": "id"})
+        doc_count = len(rows)
+    except Exception:
+        doc_count = 0
 
     return {
         "ok": True,
@@ -81,11 +76,11 @@ async def rag_chat(req: ChatRequest):
       - X-LLM-Provider: groq | gemini
       - X-LLM-Model: model name used
     """
-    from app.rag.chain import prepare_rag_stream
+    from app.agent import prepare_agent_stream
 
     history = [m.model_dump() for m in req.history] if req.history else []
     user_location = req.user_location.model_dump() if req.user_location else None
-    token_stream, meta = await prepare_rag_stream(
+    token_stream, meta = await prepare_agent_stream(
         req.message, history=history, user_location=user_location
     )
 
@@ -95,6 +90,7 @@ async def rag_chat(req: ChatRequest):
         "X-Rag-Sources": ",".join(meta.rag_sources),
         "X-LLM-Provider": meta.provider,
         "X-LLM-Model": meta.model,
+        "X-Agent-Intent": meta.intent,
     }
 
     async def _event_stream():
@@ -109,17 +105,25 @@ async def rag_chat(req: ChatRequest):
 # ──────────────────────────────────────────────────────────────────────────────
 @router.post("/rag/ingest", response_model=IngestResponse)
 async def rag_ingest(req: IngestRequest):
-    """Ingest a pasted text document into the vector store."""
+    """Ingest a pasted text document into the vector/keyword store."""
     from app.rag.retriever import ingest_text
 
     if not req.content.strip():
         return IngestResponse(success=False, chunksCreated=0, title=req.title, error="content is empty")
 
     doc_id = str(uuid.uuid4())
-    chunk_count = ingest_text(
-        req.content,
-        metadata={"doc_id": doc_id, "title": req.title, "sourceType": req.sourceType},
-    )
+    try:
+        chunk_count = ingest_text(
+            req.content,
+            metadata={"doc_id": doc_id, "title": req.title, "sourceType": req.sourceType},
+        )
+    except Exception as exc:
+        return IngestResponse(
+            success=False,
+            chunksCreated=0,
+            title=req.title,
+            error=f"Ingest error: {exc}",
+        )
 
     _log_document(doc_id=doc_id, title=req.title, source_type=req.sourceType, chunk_count=chunk_count)
     return IngestResponse(success=True, chunksCreated=chunk_count, title=req.title)
@@ -131,7 +135,7 @@ async def rag_ingest(req: IngestRequest):
 @router.post("/rag/ingest-file", response_model=IngestResponse)
 async def rag_ingest_file(file: UploadFile = File(...)):
     """
-    Upload a PDF, .txt, or .md file and ingest its text into the vector store.
+    Upload a PDF, .txt, or .md file and ingest its text into the vector/keyword store.
     """
     from app.rag.retriever import ingest_file
 
@@ -146,7 +150,7 @@ async def rag_ingest_file(file: UploadFile = File(...)):
             filename=filename,
             metadata={"doc_id": doc_id, "title": title, "sourceType": "file", "filename": filename},
         )
-    except ValueError as exc:
+    except Exception as exc:
         return IngestResponse(success=False, chunksCreated=0, title=title, error=str(exc))
 
     _log_document(doc_id=doc_id, title=title, source_type="file", chunk_count=chunk_count)
@@ -158,34 +162,25 @@ async def rag_ingest_file(file: UploadFile = File(...)):
 # ──────────────────────────────────────────────────────────────────────────────
 @router.get("/rag/documents", response_model=DocumentListResponse)
 async def list_rag_documents():
-    """List all documents ingested into the vector store (admin dashboard)."""
-    if SessionLocal is None:
-        return DocumentListResponse(documents=[], total=0)
-
-    db = None
+    """List all documents ingested into Supabase (admin dashboard)."""
     try:
-        db = SessionLocal()
-        docs = (
-            db.query(RagDocumentLog)
-            .order_by(RagDocumentLog.ingested_at.desc())
-            .all()
+        docs = sb_get(
+            "rag_document_log",
+            {"select": "id,title,source_type,chunk_count,ingested_at", "order": "ingested_at.desc"},
         )
         records = [
             DocumentRecord(
-                id=d.id,
-                title=d.title,
-                sourceType=d.source_type,
-                chunkCount=d.chunk_count,
-                ingestedAt=d.ingested_at.isoformat(),
+                id=str(d.get("id") or ""),
+                title=str(d.get("title") or "Untitled"),
+                sourceType=str(d.get("source_type") or "text"),
+                chunkCount=int(d.get("chunk_count") or 0),
+                ingestedAt=str(d.get("ingested_at") or ""),
             )
             for d in docs
         ]
         return DocumentListResponse(documents=records, total=len(records))
     except Exception:
         return DocumentListResponse(documents=[], total=0)
-    finally:
-        if db:
-            db.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -193,29 +188,23 @@ async def list_rag_documents():
 # ──────────────────────────────────────────────────────────────────────────────
 @router.delete("/rag/documents/{doc_id}")
 async def delete_rag_document(doc_id: str):
-    """Delete a document log record and its chunks from the vector store."""
+    """Delete a document log record and its chunks from Supabase REST."""
     from app.rag.vector_store import delete_document_chunks
 
     title = None
-    if SessionLocal is not None:
-        db = None
-        try:
-            db = SessionLocal()
-            doc = db.query(RagDocumentLog).filter(RagDocumentLog.id == doc_id).first()
-            if not doc:
-                raise HTTPException(status_code=404, detail="Document not found")
-            title = doc.title
-            db.delete(doc)
-            db.commit()
-        except HTTPException:
-            raise
-        except Exception as exc:
-            if db:
-                db.rollback()
-            raise HTTPException(status_code=500, detail=str(exc))
-        finally:
-            if db:
-                db.close()
+    try:
+        existing = sb_get(
+            "rag_document_log",
+            {"select": "id,title", "id": f"eq.{doc_id}", "limit": "1"},
+        )
+        if not existing:
+            raise HTTPException(status_code=404, detail="Document not found")
+        title = existing[0].get("title")
+        sb_delete("rag_document_log", {"id": f"eq.{doc_id}"})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
     chunks_deleted = delete_document_chunks(doc_id, title=title)
     return {"success": True, "id": doc_id, "chunksDeleted": chunks_deleted}
@@ -325,15 +314,16 @@ async def rag_db_context(region: str = Query(default="", description="Region slu
 # Private helpers
 # ──────────────────────────────────────────────────────────────────────────────
 def _log_document(doc_id: str, title: str, source_type: str, chunk_count: int) -> None:
-    """Write an ingestion log entry to rag_document_log (best-effort)."""
-    if SessionLocal is None:
-        return
-    ensure_table()
-    db = SessionLocal()
+    """Write an ingestion log entry to rag_document_log via Supabase REST (best-effort)."""
     try:
-        db.add(RagDocumentLog(id=doc_id, title=title, source_type=source_type, chunk_count=chunk_count))
-        db.commit()
+        sb_post(
+            "rag_document_log",
+            {
+                "id": doc_id,
+                "title": title,
+                "source_type": source_type,
+                "chunk_count": chunk_count,
+            },
+        )
     except Exception:
-        db.rollback()
-    finally:
-        db.close()
+        pass

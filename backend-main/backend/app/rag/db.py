@@ -28,8 +28,7 @@ for _candidate in [
         load_dotenv(_candidate, override=False)
 
 
-def sb_get(table: str, params: dict[str, str] | None = None, timeout: float = 10.0) -> list[dict[str, Any]]:
-    """Query a Supabase table via PostgREST (HTTPS/443)."""
+def _sb_config() -> tuple[str, dict[str, str]]:
     sb_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
     sb_key = (
         os.getenv("SUPABASE_SERVICE_ROLE_KEY")
@@ -45,13 +44,59 @@ def sb_get(table: str, params: dict[str, str] | None = None, timeout: float = 10
         "Authorization": f"Bearer {sb_key}",
         "Accept": "application/json",
     }
+    return sb_url, headers
+
+
+def sb_get(table: str, params: dict[str, str] | None = None, timeout: float = 10.0) -> list[dict[str, Any]]:
+    """Query a Supabase table via PostgREST (HTTPS/443)."""
+    sb_url, headers = _sb_config()
     with httpx.Client(timeout=timeout) as client:
         resp = client.get(f"{sb_url}/rest/v1/{table}", headers=headers, params=params or {})
         if resp.status_code != 200:
             raise RuntimeError(
-                f"Supabase REST query on '{table}' failed ({resp.status_code}): {resp.text[:300]}"
+                f"Supabase REST GET '{table}' failed ({resp.status_code}): {resp.text[:300]}"
             )
         data = resp.json()
+        return data if isinstance(data, list) else []
+
+
+def sb_post(
+    table: str,
+    payload: dict[str, Any] | list[dict[str, Any]],
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Insert row(s) into a Supabase table via PostgREST (HTTPS/443)."""
+    sb_url, headers = _sb_config()
+    headers = {
+        **headers,
+        "Content-Type": "application/json",
+        "Prefer": "return=representation",
+    }
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(f"{sb_url}/rest/v1/{table}", headers=headers, json=payload)
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(
+                f"Supabase REST POST '{table}' failed ({resp.status_code}): {resp.text[:300]}"
+            )
+        data = resp.json() if resp.text.strip() else []
+        return data if isinstance(data, list) else []
+
+
+def sb_delete(
+    table: str,
+    params: dict[str, str],
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Delete matching row(s) from a Supabase table via PostgREST (HTTPS/443)."""
+    sb_url, headers = _sb_config()
+    headers = {**headers, "Prefer": "return=representation"}
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.delete(f"{sb_url}/rest/v1/{table}", headers=headers, params=params)
+        if resp.status_code not in (200, 204):
+            raise RuntimeError(
+                f"Supabase REST DELETE '{table}' failed ({resp.status_code}): {resp.text[:300]}"
+            )
+        data = resp.json() if resp.text.strip() else []
         return data if isinstance(data, list) else []
 
 

@@ -12,24 +12,72 @@ Supabase pgvector mode requires:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import json
 import logging
+import math
+import re
 import uuid
 from typing import Any
 
-from langchain_core.documents import Document
-
 from app.core.config import settings
+from app.rag.db import sb_delete, sb_get, sb_post
 from app.rag.embeddings import get_embeddings
 
 logger = logging.getLogger(__name__)
 
+
+@dataclass
+class Document:
+    """Lightweight replacement for langchain_core.documents.Document."""
+
+    page_content: str
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
 _chroma_store = None
 _supabase_store = None
 
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how",
+    "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "what",
+    "when", "where", "which", "who", "why", "with", "me", "my",
+}
+
+
+def _tokenize(text: str) -> set[str]:
+    return {
+        tok for tok in re.findall(r"[a-z0-9]+", (text or "").lower())
+        if len(tok) > 1 and tok not in _STOPWORDS
+    }
+
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def _parse_embedding(raw: Any) -> list[float] | None:
+    if isinstance(raw, list) and raw:
+        try:
+            return [float(v) for v in raw]
+        except Exception:
+            return None
+    if isinstance(raw, str) and raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            return [float(v) for v in parsed] if isinstance(parsed, list) else None
+        except Exception:
+            return None
+    return None
+
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Supabase pgvector Store implementation
+# Supabase REST Store (HTTPS/443 — vector search + keyword fallback)
 # ──────────────────────────────────────────────────────────────────────────────
 class SupabaseRetriever:
     """Lightweight retriever wrapper for SupabaseVectorStore."""
@@ -47,149 +95,99 @@ class SupabaseRetriever:
 
 class SupabaseVectorStore:
     """
-    Direct pgvector-backed vector store using psycopg2 and the existing DB connection.
-    Zero external vector-store packages needed — stores directly in Supabase Postgres.
+    Supabase PostgREST-backed document store (HTTPS/443 — works on Render IPv4).
+    - Generates embeddings via Gemini REST API when available.
+    - Cleanly falls back to storing chunks without embeddings and ranking via
+      keyword overlap if no embedding-enabled Gemini key is configured.
     """
 
-    def __init__(self):
-        self._table_initialized = False
-
-    def _ensure_table(self) -> None:
-        if self._table_initialized:
-            return
-        from app.rag.db import get_pg_connection
-
-        conn = get_pg_connection()
-        try:
-            with conn.cursor() as cur:
-                # 1. Enable pgvector extension
-                cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-                # 2. Ensure rag_documents table exists (384 dims for all-MiniLM-L6-v2)
-                cur.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS rag_documents (
-                        id TEXT PRIMARY KEY,
-                        content TEXT NOT NULL,
-                        metadata JSONB DEFAULT '{}'::jsonb,
-                        embedding vector(384),
-                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                    );
-                    """
-                )
-                # 3. Create index for fast cosine similarity search if table is ready
-                try:
-                    cur.execute(
-                        """
-                        CREATE INDEX IF NOT EXISTS rag_documents_embedding_idx
-                        ON rag_documents USING ivfflat (embedding vector_cosine_ops)
-                        WITH (lists = 100);
-                        """
-                    )
-                except Exception:
-                    # ivfflat requires rows or can be skipped in small databases
-                    conn.rollback()
-                else:
-                    conn.commit()
-            conn.commit()
-            self._table_initialized = True
-            logger.info("Supabase rag_documents table and pgvector verified.")
-        except Exception as exc:
-            logger.warning(f"Failed to auto-initialize Supabase vector table: {exc}")
-            conn.rollback()
-        finally:
-            conn.close()
-
     def add_texts(self, texts: list[str], metadatas: list[dict] | None = None) -> list[str]:
-        """Generate embeddings and insert chunks into Supabase rag_documents."""
         if not texts:
             return []
-        self._ensure_table()
-        from app.rag.db import get_pg_connection
-
-        embeddings_model = get_embeddings()
-        vectors = embeddings_model.embed_documents(texts)
 
         ids = [str(uuid.uuid4()) for _ in texts]
         metas = metadatas or [{}] * len(texts)
 
-        conn = get_pg_connection()
+        vectors: list[list[float] | None] = [None] * len(texts)
         try:
-            with conn.cursor() as cur:
-                for doc_id, text, meta, vec in zip(ids, texts, metas, vectors):
-                    cur.execute(
-                        """
-                        INSERT INTO rag_documents (id, content, metadata, embedding)
-                        VALUES (%s, %s, %s::jsonb, %s::vector)
-                        """,
-                        (doc_id, text, json.dumps(meta), str(vec)),
-                    )
-            conn.commit()
-            return ids
+            emb = get_embeddings().embed_documents(texts)
+            if len(emb) == len(texts):
+                vectors = emb
         except Exception as exc:
-            conn.rollback()
-            logger.error(f"Error inserting documents into Supabase: {exc}")
-            raise
-        finally:
-            conn.close()
+            logger.warning(
+                "Embeddings unavailable during ingest (%s) — storing chunks for keyword search.",
+                exc,
+            )
+
+        rows: list[dict[str, Any]] = []
+        for doc_id, text, meta, vec in zip(ids, texts, metas, vectors):
+            row: dict[str, Any] = {
+                "id": doc_id,
+                "content": text,
+                "metadata": meta,
+            }
+            if vec is not None:
+                row["embedding"] = vec
+            rows.append(row)
+
+        # Insert in batches of 50 to keep payloads small
+        for i in range(0, len(rows), 50):
+            sb_post("rag_documents", rows[i : i + 50])
+        return ids
 
     def similarity_search(self, query: str, k: int = 4) -> list[Document]:
-        """Perform cosine similarity vector search in Supabase."""
-        self._ensure_table()
-        from app.rag.db import get_pg_connection
-
-        embeddings_model = get_embeddings()
-        query_vector = embeddings_model.embed_query(query)
-
-        conn = get_pg_connection()
         try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT content, metadata
-                    FROM rag_documents
-                    ORDER BY embedding <=> %s::vector
-                    LIMIT %s;
-                    """,
-                    (str(query_vector), k),
-                )
-                rows = cur.fetchall()
-                return [
-                    Document(page_content=r[0], metadata=r[1] if isinstance(r[1], dict) else {})
-                    for r in rows
-                ]
+            rows = sb_get(
+                "rag_documents",
+                {"select": "content,metadata,embedding", "limit": "500"},
+            )
         except Exception as exc:
-            logger.error(f"Error querying Supabase vectors: {exc}")
+            logger.warning("Supabase rag_documents lookup failed: %s", exc)
             return []
-        finally:
-            conn.close()
+
+        if not rows:
+            return []
+
+        query_vec: list[float] | None = None
+        try:
+            query_vec = get_embeddings().embed_query(query)
+        except Exception:
+            query_vec = None
+
+        q_tokens = _tokenize(query)
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for r in rows:
+            content = str(r.get("content") or "")
+            meta = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+            vec = _parse_embedding(r.get("embedding"))
+
+            if query_vec is not None and vec is not None and len(vec) == len(query_vec):
+                score = _cosine_similarity(query_vec, vec)
+            else:
+                doc_tokens = _tokenize(f"{meta.get('title', '')} {content}")
+                overlap = len(q_tokens & doc_tokens)
+                score = (overlap / max(1, len(q_tokens))) if overlap > 0 else 0.0
+
+            if score > 0:
+                scored.append((score, {"content": content, "metadata": meta}))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [
+            Document(page_content=item["content"], metadata=item["metadata"])
+            for _, item in scored[:k]
+        ]
 
     def delete_document(self, doc_id: str, title: str | None = None) -> int:
-        """Delete chunks matching doc_id (or title fallback) from Supabase."""
-        self._ensure_table()
-        from app.rag.db import get_pg_connection
-
-        conn = get_pg_connection()
+        deleted = 0
         try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM rag_documents WHERE metadata->>'doc_id' = %s;",
-                    (doc_id,),
-                )
-                deleted = cur.rowcount
-                if deleted == 0 and title:
-                    cur.execute(
-                        "DELETE FROM rag_documents WHERE metadata->>'title' = %s;",
-                        (title,),
-                    )
-                    deleted = cur.rowcount
-            conn.commit()
-            return deleted
+            res = sb_delete("rag_documents", {"metadata->>doc_id": f"eq.{doc_id}"})
+            deleted = len(res)
+            if deleted == 0 and title:
+                res = sb_delete("rag_documents", {"metadata->>title": f"eq.{title}"})
+                deleted = len(res)
         except Exception as exc:
-            conn.rollback()
-            logger.error(f"Error deleting document from Supabase: {exc}")
-            return 0
-        finally:
-            conn.close()
+            logger.error("Error deleting document from Supabase REST: %s", exc)
+        return deleted
 
     def as_retriever(self, search_type: str = "similarity", search_kwargs: dict | None = None) -> SupabaseRetriever:
         kwargs = search_kwargs or {}

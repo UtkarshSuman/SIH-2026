@@ -1,28 +1,49 @@
 """
-app/rag/retriever.py — Ingest documents into the vector store and retrieve
-relevant chunks for a given question.
+app/rag/retriever.py — Pure-Python document chunking, ingestion, and retrieval.
 
-Two ingest paths:
-  - ingest_text(text, metadata)  — raw text string (admin UI paste)
-  - ingest_file(file_bytes, filename, metadata)  — PDF or .txt upload
-
-INSTALLATION: pip install langchain pypdf
+Zero LangChain dependency: uses a lightweight recursive separator splitter
+and the configured vector store (Supabase pgvector by default).
 """
 from __future__ import annotations
 
 import io
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_core.documents import Document
 from app.core.config import settings
-from app.rag.vector_store import get_vector_store
+from app.rag.vector_store import Document, get_vector_store
 
 
-def _make_splitter() -> RecursiveCharacterTextSplitter:
-    return RecursiveCharacterTextSplitter(
-        chunk_size=settings.rag_chunk_size,
-        chunk_overlap=settings.rag_chunk_overlap,
-        separators=["\n\n", "\n", ". ", " ", ""],
-    )
+def _split_text(text: str, chunk_size: int, chunk_overlap: int) -> list[str]:
+    """Pure-Python overlapping text splitter favoring paragraph/sentence boundaries."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= chunk_size:
+        return [cleaned]
+
+    separators = ["\n\n", "\n", ". ", " "]
+    chunks: list[str] = []
+    start = 0
+    total = len(cleaned)
+    step_floor = max(1, chunk_size - chunk_overlap)
+
+    while start < total:
+        end = min(total, start + chunk_size)
+        if end < total:
+            split_at = -1
+            window = cleaned[start:end]
+            for sep in separators:
+                pos = window.rfind(sep)
+                if pos > chunk_size // 3:
+                    split_at = start + pos + len(sep)
+                    break
+            if split_at > start:
+                end = split_at
+        piece = cleaned[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= total:
+            break
+        start = max(start + step_floor, end - chunk_overlap)
+    return chunks
 
 
 def ingest_text(text: str, metadata: dict) -> int:
@@ -30,8 +51,7 @@ def ingest_text(text: str, metadata: dict) -> int:
     Split `text` into overlapping chunks, embed each, and store in the vector store.
     Returns the number of chunks created.
     """
-    splitter = _make_splitter()
-    chunks = splitter.split_text(text)
+    chunks = _split_text(text, settings.rag_chunk_size, settings.rag_chunk_overlap)
     if not chunks:
         return 0
     store = get_vector_store()
@@ -76,7 +96,7 @@ def _extract_pdf(file_bytes: bytes) -> str:
 
 
 def get_retriever():
-    """Return a LangChain retriever over the configured vector store."""
+    """Return a retriever over the configured vector store."""
     return get_vector_store().as_retriever(
         search_type="similarity",
         search_kwargs={"k": settings.rag_top_k},
