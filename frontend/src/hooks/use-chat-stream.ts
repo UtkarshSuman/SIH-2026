@@ -10,6 +10,22 @@ export interface UserLocation {
   lng: number;
 }
 
+export interface ToolTraceEvent {
+  name: string;
+  duration_ms: number;
+  status: "ok" | "timeout" | "error";
+}
+
+export interface AgentTraceStep {
+  node: "router" | "agent" | "tools" | "finalize";
+  label: string;
+  intent?: string;
+  tool_calls?: string[];
+  tools?: ToolTraceEvent[];
+  parallel_ms?: number;
+  rag_sources?: string[];
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -19,6 +35,8 @@ export interface ChatMessage {
   ragSources?: string[];
   llmProvider?: string;
   llmModel?: string;
+  intent?: string;
+  traceSteps?: AgentTraceStep[];
   error?: boolean;
 }
 
@@ -101,19 +119,21 @@ export function useChatStream() {
         return;
       }
 
-      // Read tools, RAG sources, and LLM metadata from headers
+      // Read tools, RAG sources, and LLM metadata from headers (fallback for plain stream)
+      const streamMode = res.headers.get("X-Stream-Mode");
       const toolsHeader = res.headers.get("X-Tools-Executed");
       const ragHeader = res.headers.get("X-Rag-Sources");
       const llmProvider = res.headers.get("X-LLM-Provider") || undefined;
       const llmModel = res.headers.get("X-LLM-Model") || undefined;
+      const intentHeader = res.headers.get("X-Agent-Intent") || undefined;
       const toolsUsed = toolsHeader ? toolsHeader.split(",").filter(Boolean) : undefined;
       const ragSources = ragHeader ? ragHeader.split(",").filter(Boolean) : undefined;
 
-      if (toolsUsed || ragSources || llmProvider || llmModel) {
+      if (toolsUsed || ragSources || llmProvider || llmModel || intentHeader) {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
-              ? { ...m, toolsUsed, ragSources, llmProvider, llmModel }
+              ? { ...m, toolsUsed, ragSources, llmProvider, llmModel, intent: intentHeader }
               : m
           )
         );
@@ -123,13 +143,93 @@ export function useChatStream() {
       const decoder = new TextDecoder();
       if (!reader) return;
 
+      const isEventMode = streamMode === "events";
+      let buffer = "";
+
+      const handleEventPayload = (rawJson: string) => {
+        try {
+          const evt = JSON.parse(rawJson);
+          if (evt.type === "trace") {
+            const step: AgentTraceStep = {
+              node: evt.node,
+              label: evt.label || evt.node,
+              intent: evt.intent,
+              tool_calls: evt.tool_calls,
+              tools: evt.tools,
+              parallel_ms: evt.parallel_ms,
+              rag_sources: evt.rag_sources,
+            };
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, traceSteps: [...(m.traceSteps || []), step] }
+                  : m
+              )
+            );
+          } else if (evt.type === "meta") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      llmProvider: evt.provider || m.llmProvider,
+                      llmModel: evt.model || m.llmModel,
+                      intent: evt.intent || m.intent,
+                      toolsUsed:
+                        Array.isArray(evt.tools_executed) && evt.tools_executed.length > 0
+                          ? evt.tools_executed
+                          : m.toolsUsed,
+                      ragSources:
+                        Array.isArray(evt.rag_sources) && evt.rag_sources.length > 0
+                          ? evt.rag_sources
+                          : m.ragSources,
+                    }
+                  : m
+              )
+            );
+          } else if (evt.type === "token" && typeof evt.text === "string") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: m.content + evt.text } : m
+              )
+            );
+          }
+        } catch {
+          // Ignore malformed event lines
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         const chunk = decoder.decode(value, { stream: true });
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m))
-        );
+
+        if (!isEventMode && !chunk.trimStart().startsWith("data: {")) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m))
+          );
+          continue;
+        }
+
+        buffer += chunk;
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const block of parts) {
+          const lines = block.split("\n");
+          for (const line of lines) {
+            if (line.startsWith("data: ")) {
+              handleEventPayload(line.slice(6).trim());
+            }
+          }
+        }
+      }
+
+      if (buffer.trim()) {
+        for (const line of buffer.split("\n")) {
+          if (line.startsWith("data: ")) {
+            handleEventPayload(line.slice(6).trim());
+          }
+        }
       }
     } catch (err: any) {
       if (err.name === "AbortError") {

@@ -38,6 +38,7 @@ export async function streamRagChat(
     headers: {
       "Content-Type": "application/json",
       "X-API-Key": getApiKey(),
+      "X-Stream-Mode": "events",
     },
     body: JSON.stringify(body),
     cache: "no-store",

@@ -24,6 +24,7 @@ class AgentState(TypedDict, total=False):
 
     # Telemetry / observability metadata
     tools_executed: list[str]
+    tool_events: list[dict[str, Any]]
     provider: str
     model: str
     errors: list[str]

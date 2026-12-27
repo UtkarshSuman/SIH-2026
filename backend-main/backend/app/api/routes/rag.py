@@ -16,7 +16,7 @@ Heavy ML/vector dependencies are imported lazily inside handlers to ensure insta
 from __future__ import annotations
 
 import uuid
-from fastapi import APIRouter, Depends, UploadFile, File, Query, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, Query, HTTPException, Header
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import verify_api_key
@@ -66,20 +66,36 @@ async def rag_status():
 # POST /rag/chat — SSE streaming
 # ──────────────────────────────────────────────────────────────────────────────
 @router.post("/rag/chat")
-async def rag_chat(req: ChatRequest):
+async def rag_chat(
+    req: ChatRequest,
+    x_stream_mode: str = Header(default="plain"),
+):
     """
-    Stream a real LLM-generated RAG-powered answer with tool calling.
+    Stream a real LLM-generated multi-step LangGraph agent response.
 
-    Response headers expose:
-      - X-Tools-Executed: comma-separated tool names invoked
-      - X-Rag-Sources: comma-separated document titles retrieved
-      - X-LLM-Provider: groq | gemini
-      - X-LLM-Model: model name used
+    - If header `X-Stream-Mode: events` is set: emits live structured SSE
+      events (`trace`, `meta`, `token`, `done`) for the reasoning-trace UI.
+    - Otherwise: streams plain text chunks with metadata headers (backward compatible).
     """
-    from app.agent import prepare_agent_stream
-
     history = [m.model_dump() for m in req.history] if req.history else []
     user_location = req.user_location.model_dump() if req.user_location else None
+
+    if x_stream_mode.strip().lower() == "events":
+        from app.agent.graph import stream_agent_sse
+
+        return StreamingResponse(
+            stream_agent_sse(
+                req.message, history=history, user_location=user_location
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Stream-Mode": "events",
+            },
+        )
+
+    from app.agent import prepare_agent_stream
+
     token_stream, meta = await prepare_agent_stream(
         req.message, history=history, user_location=user_location
     )

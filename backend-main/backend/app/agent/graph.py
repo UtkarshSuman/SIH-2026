@@ -14,8 +14,10 @@ Features:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +33,7 @@ from app.rag.retriever import retrieve_documents
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_STEPS = 5
+TOOL_TIMEOUT_SECONDS = 12.0
 
 AGENT_SYSTEM_PROMPT = """You are the Rescue Arc Disaster Intelligence Agent — a multi-step AI copilot for India's GIS-based hazard monitoring, early warning, and relocation planning platform.
 
@@ -162,6 +165,7 @@ def router_node(state: AgentState) -> dict[str, Any]:
         "max_steps": state.get("max_steps") or DEFAULT_MAX_STEPS,
         "pending_tool_calls": [],
         "tools_executed": [],
+        "tool_events": [],
         "errors": [],
     }
 
@@ -204,29 +208,62 @@ async def agent_node(state: AgentState) -> dict[str, Any]:
     return update
 
 
-def tools_node(state: AgentState) -> dict[str, Any]:
+async def _run_single_tool(tc: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Execute one tool call in a thread with a strict timeout."""
+    name = tc.get("name") or ""
+    args = tc.get("args") or {}
+    call_id = tc.get("id") or "tool_call"
+    started = time.perf_counter()
+    status = "ok"
+    try:
+        output = await asyncio.wait_for(
+            asyncio.to_thread(execute_tool, name, args),
+            timeout=TOOL_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        status = "timeout"
+        output = (
+            f"Tool '{name}' timed out after {TOOL_TIMEOUT_SECONDS:.0f}s. "
+            "Continue with other available data or inform the user."
+        )
+    except Exception as exc:
+        status = "error"
+        output = f"Tool execution error ({name}): {exc}"
+
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    tool_msg = {
+        "role": "tool",
+        "tool_call_id": call_id,
+        "name": name,
+        "content": str(output),
+    }
+    event = {
+        "name": name,
+        "duration_ms": duration_ms,
+        "status": status,
+    }
+    return tool_msg, event
+
+
+async def tools_node(state: AgentState) -> dict[str, Any]:
+    """Execute all requested tool calls concurrently with per-tool timeouts."""
     messages = list(state.get("messages") or [])
     executed = list(state.get("tools_executed") or [])
     pending = state.get("pending_tool_calls") or []
 
-    for tc in pending:
-        name = tc.get("name") or ""
-        args = tc.get("args") or {}
-        output = execute_tool(name, args)
+    results = await asyncio.gather(*(_run_single_tool(tc) for tc in pending))
+    batch_events: list[dict[str, Any]] = []
+    for tool_msg, event in results:
+        name = event["name"]
         if name and name not in executed:
             executed.append(name)
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tc.get("id") or "tool_call",
-                "name": name,
-                "content": output,
-            }
-        )
+        messages.append(tool_msg)
+        batch_events.append(event)
 
     return {
         "messages": messages,
         "tools_executed": executed,
+        "tool_events": batch_events,
         "pending_tool_calls": [],
         "step_count": int(state.get("step_count") or 0) + 1,
     }
@@ -312,3 +349,128 @@ async def prepare_agent_stream(
                 yield answer[i : i + chunk_size]
 
     return _stream_answer(), meta
+
+
+def _sse(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+async def stream_agent_sse(
+    question: str,
+    history: list[dict[str, str]] | None = None,
+    user_location: dict[str, float] | None = None,
+) -> AsyncIterator[str]:
+    """
+    Stream live LangGraph node updates (`router` -> `agent` -> parallel `tools` -> `finalize`)
+    followed by metadata and answer token chunks as Server-Sent Events.
+    """
+    initial_state: AgentState = {
+        "question": question,
+        "history": history or [],
+        "user_location": user_location,
+        "max_steps": DEFAULT_MAX_STEPS,
+    }
+
+    provider = ""
+    model = ""
+    intent = "general"
+    rag_sources: list[str] = []
+    tools_executed: list[str] = []
+    final_answer = ""
+    agent_step = 0
+
+    try:
+        async for chunk in _AGENT_GRAPH.astream(initial_state, stream_mode="updates"):
+            for node_name, update in chunk.items():
+                if not isinstance(update, dict):
+                    continue
+
+                if node_name == "router":
+                    intent = update.get("intent") or intent
+                    rag_sources = list(update.get("rag_sources") or [])
+                    yield _sse(
+                        {
+                            "type": "trace",
+                            "node": "router",
+                            "label": f"Intent detected: {intent}"
+                            + (f" · {len(rag_sources)} doc(s) retrieved" if rag_sources else ""),
+                            "intent": intent,
+                            "rag_sources": rag_sources,
+                        }
+                    )
+
+                elif node_name == "agent":
+                    agent_step += 1
+                    provider = update.get("provider") or provider
+                    model = update.get("model") or model
+                    pending = update.get("pending_tool_calls") or []
+                    if pending:
+                        names = [tc.get("name") for tc in pending if tc.get("name")]
+                        yield _sse(
+                            {
+                                "type": "trace",
+                                "node": "agent",
+                                "label": f"Step {agent_step}: calling {len(names)} tool(s)"
+                                + (" in parallel" if len(names) > 1 else ""),
+                                "provider": provider,
+                                "model": model,
+                                "tool_calls": names,
+                            }
+                        )
+                    else:
+                        final_answer = update.get("final_answer") or final_answer
+                        yield _sse(
+                            {
+                                "type": "trace",
+                                "node": "agent",
+                                "label": f"Step {agent_step}: synthesizing grounded answer",
+                                "provider": provider,
+                                "model": model,
+                            }
+                        )
+
+                elif node_name == "tools":
+                    tool_events = list(update.get("tool_events") or [])
+                    tools_executed = list(update.get("tools_executed") or tools_executed)
+                    max_ms = max((int(ev.get("duration_ms") or 0) for ev in tool_events), default=0)
+                    label = (
+                        f"Executed {len(tool_events)} tool(s) in parallel ({max_ms} ms)"
+                        if len(tool_events) > 1
+                        else f"Executed {tool_events[0]['name']}() ({max_ms} ms)"
+                        if tool_events
+                        else "Tools completed"
+                    )
+                    yield _sse(
+                        {
+                            "type": "trace",
+                            "node": "tools",
+                            "label": label,
+                            "tools": tool_events,
+                            "parallel_ms": max_ms,
+                        }
+                    )
+
+                elif node_name == "finalize":
+                    final_answer = update.get("final_answer") or final_answer
+    except Exception as exc:
+        logger.error("LangGraph SSE stream error: %s", exc)
+        final_answer = f"⚠️ **Agent execution error.** ({exc})"
+
+    yield _sse(
+        {
+            "type": "meta",
+            "provider": provider,
+            "model": model,
+            "intent": intent,
+            "tools_executed": tools_executed,
+            "rag_sources": rag_sources,
+        }
+    )
+
+    if final_answer:
+        chunk_size = 48
+        for i in range(0, len(final_answer), chunk_size):
+            yield _sse({"type": "token", "text": final_answer[i : i + chunk_size]})
+            await asyncio.sleep(0.01)
+
+    yield _sse({"type": "done"})

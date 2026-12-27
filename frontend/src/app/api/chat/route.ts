@@ -74,6 +74,8 @@ export async function POST(req: NextRequest) {
       "X-Rag-Sources",
       "X-LLM-Provider",
       "X-LLM-Model",
+      "X-Agent-Intent",
+      "X-Stream-Mode",
     ]) {
       const val = upstream.headers.get(h);
       if (val) responseHeaders[h] = val;

@@ -41,6 +41,7 @@ export function ChatWidget() {
   const [pendingQuery, setPendingQuery] = useState<string | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
 
   const { messages, sendMessage, isStreaming, clearMessages, stopStreaming } = useChatStream();
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -377,6 +378,87 @@ export function ChatWidget() {
                             ))}
                           </div>
                         )}
+
+                        {/* Live Collapsible LangGraph Reasoning Trace */}
+                        {m.traceSteps && m.traceSteps.length > 0 && (() => {
+                          const isTraceOpen =
+                            expandedTraces[m.id] !== undefined
+                              ? expandedTraces[m.id]
+                              : !m.content && isStreaming;
+                          return (
+                            <div className="mb-2 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/80">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTraces((prev) => ({
+                                    ...prev,
+                                    [m.id]: !isTraceOpen,
+                                  }))
+                                }
+                                className="flex w-full items-center justify-between px-2.5 py-1.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100/80 transition-colors"
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <Activity className="h-3 w-3 text-emerald-700" />
+                                  <span>
+                                    Agent reasoning trace ({m.traceSteps.length} step{m.traceSteps.length === 1 ? "" : "s"})
+                                  </span>
+                                  {m.intent && (
+                                    <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-mono text-slate-700">
+                                      {m.intent}
+                                    </span>
+                                  )}
+                                </span>
+                                <ChevronDown
+                                  className={`h-3 w-3 text-slate-500 transition-transform ${
+                                    isTraceOpen ? "rotate-180" : ""
+                                  }`}
+                                />
+                              </button>
+                              {isTraceOpen && (
+                                <div className="space-y-1 border-t border-slate-200/80 px-2.5 py-2 text-[10px]">
+                                  {m.traceSteps.map((step, idx) => (
+                                    <div key={`${m.id}-trace-${idx}`} className="flex flex-col gap-1">
+                                      <div className="flex items-start gap-1.5 text-slate-700">
+                                        <span
+                                          className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                                            step.node === "router"
+                                              ? "bg-blue-500"
+                                              : step.node === "tools"
+                                              ? "bg-emerald-500"
+                                              : "bg-violet-500"
+                                          }`}
+                                        />
+                                        <span className="leading-snug">
+                                          <strong className="font-mono text-[9px] uppercase text-slate-500 mr-1">
+                                            {step.node}
+                                          </strong>
+                                          {step.label}
+                                        </span>
+                                      </div>
+                                      {step.tools && step.tools.length > 0 && (
+                                        <div className="ml-3 flex flex-wrap gap-1">
+                                          {step.tools.map((te, tIdx) => (
+                                            <span
+                                              key={`${m.id}-tool-${idx}-${tIdx}`}
+                                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] ${
+                                                te.status === "ok"
+                                                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                                  : "border-amber-200 bg-amber-50 text-amber-800"
+                                              }`}
+                                            >
+                                              {te.name}() · {te.duration_ms}ms
+                                              {te.status !== "ok" ? ` (${te.status})` : ""}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {/* Markdown Content */}
                         {m.content ? (
