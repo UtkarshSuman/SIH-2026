@@ -17,7 +17,7 @@ export interface ToolTraceEvent {
 }
 
 export interface AgentTraceStep {
-  node: "router" | "agent" | "tools" | "finalize";
+  node: "router" | "agent" | "tools" | "verify" | "finalize";
   label: string;
   intent?: string;
   tool_calls?: string[];

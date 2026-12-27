@@ -27,6 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.llm import call_llm_with_failover
 from app.agent.state import AgentState
 from app.agent.tools import TOOL_SCHEMAS, execute_tool
+from app.agent.verifier import verify_response_payload
 from app.core.config import settings
 from app.rag.retriever import retrieve_documents
 
@@ -67,19 +68,21 @@ class AgentStreamMetadata:
 
 
 def _classify_intent(question: str, has_location: bool) -> str:
+    import re
+
     q = question.lower()
-    if has_location and any(
-        k in q for k in ("my location", "my area", "near me", "around me", "safe here", "here")
+    if has_location and re.search(
+        r"\b(my location|my area|near me|around me|safe here|here)\b", q
     ):
         return "location"
-    if any(k in q for k in ("trend", "history", "forecast", "analytics", "escalat", "correlat")):
-        return "analytics"
-    if any(k in q for k in ("relocat", "evacuat", "shelter", "route", "camp", "road")):
-        return "relocation"
-    if any(k in q for k in ("alert", "broadcast", "warning sent", "notification")):
-        return "alerts"
-    if any(k in q for k in ("sop", "ndma", "sphere", "ahp", "policy", "guideline", "methodology")):
+    if re.search(r"\b(sop|ndma|sphere|ahp|policy|guideline|methodology|standard(?:s)?)\b", q):
         return "sop"
+    if re.search(r"\b(alert(?:s)?|broadcast(?:s)?|warning sent|notification(?:s)?)\b", q):
+        return "alerts"
+    if re.search(r"\b(trend(?:s)?|history|forecast|analytics|escalat\w*|correlat\w*)\b", q):
+        return "analytics"
+    if re.search(r"\b(relocat\w*|evacuat\w*|shelter(?:s)?|route(?:s)?|camp(?:s)?|road(?:s)?)\b", q):
+        return "relocation"
     return "hazard_live"
 
 
@@ -275,7 +278,21 @@ def should_continue(state: AgentState) -> str:
     max_steps = int(state.get("max_steps") or DEFAULT_MAX_STEPS)
     if pending and step_count < max_steps:
         return "tools"
-    return "finalize"
+    return "verify"
+
+
+def verify_node(state: AgentState) -> dict[str, Any]:
+    """Run deterministic grounding, freshness, and read-only safety checks."""
+    verified_answer, report = verify_response_payload(
+        answer=state.get("final_answer") or "",
+        intent=state.get("intent") or "general",
+        tools_executed=list(state.get("tools_executed") or []),
+        messages=list(state.get("messages") or []),
+    )
+    return {
+        "final_answer": verified_answer,
+        "verification": report,
+    }
 
 
 def finalize_node(state: AgentState) -> dict[str, Any]:
@@ -293,6 +310,7 @@ def _compile_graph():
     builder.add_node("router", router_node)
     builder.add_node("agent", agent_node)
     builder.add_node("tools", tools_node)
+    builder.add_node("verify", verify_node)
     builder.add_node("finalize", finalize_node)
 
     builder.add_edge(START, "router")
@@ -300,9 +318,10 @@ def _compile_graph():
     builder.add_conditional_edges(
         "agent",
         should_continue,
-        {"tools": "tools", "finalize": "finalize"},
+        {"tools": "tools", "verify": "verify"},
     )
     builder.add_edge("tools", "agent")
+    builder.add_edge("verify", "finalize")
     builder.add_edge("finalize", END)
     return builder.compile()
 
@@ -447,6 +466,25 @@ async def stream_agent_sse(
                             "label": label,
                             "tools": tool_events,
                             "parallel_ms": max_ms,
+                        }
+                    )
+
+                elif node_name == "verify":
+                    final_answer = update.get("final_answer") or final_answer
+                    report = update.get("verification") or {}
+                    g_pct = round(float(report.get("groundedness_score", 1.0)) * 100)
+                    warnings = report.get("warnings") or []
+                    label = (
+                        f"Verified: grounded ({g_pct}%)"
+                        if not warnings
+                        else f"Guardrail flags: {', '.join(warnings)} (groundedness {g_pct}%)"
+                    )
+                    yield _sse(
+                        {
+                            "type": "trace",
+                            "node": "verify",
+                            "label": label,
+                            "verification": report,
                         }
                     )
 

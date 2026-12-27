@@ -425,6 +425,10 @@ export function ChatWidget() {
                                               ? "bg-blue-500"
                                               : step.node === "tools"
                                               ? "bg-emerald-500"
+                                              : step.node === "verify"
+                                              ? step.label.startsWith("Verified:")
+                                                ? "bg-emerald-600"
+                                                : "bg-amber-500"
                                               : "bg-violet-500"
                                           }`}
                                         />
