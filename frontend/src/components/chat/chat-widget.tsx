@@ -21,8 +21,10 @@ import {
   User,
   ChevronDown,
   MessageSquare,
+  MapPin,
+  Loader2,
 } from "lucide-react";
-import { useChatStream } from "@/hooks/use-chat-stream";
+import { useChatStream, type UserLocation } from "@/hooks/use-chat-stream";
 import { chatSuggestionCategories } from "@/data/chat-suggestions";
 import { ChatMarkdown } from "./chat-markdown";
 
@@ -34,6 +36,11 @@ export function ChatWidget() {
   const [input, setInput] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<number>(0);
+  const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
+  const [locationAsked, setLocationAsked] = useState(false);
+  const [pendingQuery, setPendingQuery] = useState<string | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
+  const [locationNote, setLocationNote] = useState<string | null>(null);
 
   const { messages, sendMessage, isStreaming, clearMessages, stopStreaming } = useChatStream();
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -63,15 +70,78 @@ export function ChatWidget() {
     setTimeout(() => setCopiedId(null), 2000);
   }
 
+  function dispatchQuestion(query: string) {
+    const trimmed = query.trim();
+    if (!trimmed || isStreaming) return;
+
+    // On the first question, ask permission to check hazards near the user's location
+    if (messages.length === 0 && !locationAsked && !userLocation && typeof navigator !== "undefined" && navigator.geolocation) {
+      setPendingQuery(trimmed);
+      setLocationNote(null);
+      return;
+    }
+
+    sendMessage(trimmed, userLocation);
+  }
+
+  function handleAllowLocation() {
+    if (!navigator.geolocation) {
+      setLocationAsked(true);
+      if (pendingQuery) {
+        sendMessage(pendingQuery, null);
+        setPendingQuery(null);
+      }
+      return;
+    }
+
+    setIsLocating(true);
+    setLocationNote(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const loc: UserLocation = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        };
+        setUserLocation(loc);
+        setLocationAsked(true);
+        setIsLocating(false);
+        if (pendingQuery) {
+          sendMessage(pendingQuery, loc);
+          setPendingQuery(null);
+        }
+      },
+      () => {
+        setLocationAsked(true);
+        setIsLocating(false);
+        setLocationNote("Location access denied — continuing without location.");
+        if (pendingQuery) {
+          sendMessage(pendingQuery, null);
+          setPendingQuery(null);
+        }
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+    );
+  }
+
+  function handleSkipLocation() {
+    setLocationAsked(true);
+    setLocationNote(null);
+    if (pendingQuery) {
+      sendMessage(pendingQuery, null);
+      setPendingQuery(null);
+    }
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!input.trim() || isStreaming) return;
-    sendMessage(input.trim());
+    if (!input.trim() || isStreaming || pendingQuery) return;
+    dispatchQuestion(input.trim());
     setInput("");
   }
 
   function handlePromptClick(promptQuery: string) {
-    sendMessage(promptQuery);
+    if (isStreaming || pendingQuery) return;
+    dispatchQuestion(promptQuery);
   }
 
   return (
@@ -342,6 +412,51 @@ export function ChatWidget() {
             <div ref={messagesEndRef} />
           </div>
 
+          {/* Location Permission Prompt (shown on first question) */}
+          {pendingQuery && (
+            <div className="border-t border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                  <MapPin className="h-4 w-4" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-bold text-slate-900">Share your location for hazard check?</p>
+                  <p className="mt-0.5 text-[11px] text-slate-600 leading-relaxed">
+                    Allow access so Rescue Arc can check live hazard risks near you when answering.
+                  </p>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAllowLocation}
+                      disabled={isLocating}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 transition-colors"
+                    >
+                      {isLocating ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Locating...
+                        </>
+                      ) : (
+                        <>
+                          <MapPin className="h-3 w-3" />
+                          Allow &amp; Ask
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSkipLocation}
+                      disabled={isLocating}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60 transition-colors"
+                    >
+                      Skip
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Streaming Stop Indicator */}
           {isStreaming && (
             <div className="flex items-center justify-between border-t border-slate-200 bg-emerald-50/50 px-3.5 py-1.5 text-[11px] text-slate-600">
@@ -382,7 +497,19 @@ export function ChatWidget() {
             </div>
 
             <div className="mt-2 flex items-center justify-between px-1 text-[10px] text-slate-500">
-              <span>Enter to send • Shift+Enter for new line</span>
+              {userLocation ? (
+                <button
+                  type="button"
+                  onClick={() => setUserLocation(null)}
+                  title="Click to stop sharing location"
+                  className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+                >
+                  <MapPin className="h-2.5 w-2.5" />
+                  Location active ({userLocation.lat.toFixed(2)}, {userLocation.lng.toFixed(2)}) ×
+                </button>
+              ) : (
+                <span>{locationNote || "Enter to send • Shift+Enter for new line"}</span>
+              )}
               <span className="flex items-center gap-1 text-emerald-700 font-semibold">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
                 PostGIS &amp; RAG Connected

@@ -18,18 +18,28 @@ export interface ChatHistoryTurn {
   content: string;
 }
 
+export interface UserLocation {
+  lat: number;
+  lng: number;
+}
+
 export async function streamRagChat(
   message: string,
-  history: ChatHistoryTurn[] = []
+  history: ChatHistoryTurn[] = [],
+  userLocation?: UserLocation | null
 ): Promise<Response> {
   const baseUrl = getBaseUrl();
+  const body: Record<string, unknown> = { message, history };
+  if (userLocation) {
+    body.user_location = userLocation;
+  }
   const res = await fetch(`${baseUrl}/api/v1/rag/chat`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-API-Key": getApiKey(),
     },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify(body),
     cache: "no-store",
   });
   if (!res.ok) {

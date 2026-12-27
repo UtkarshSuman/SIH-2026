@@ -55,11 +55,11 @@ class Settings(BaseSettings):
 
     # ── LLM — Gemini ──────────────────────────────────────────────────────────
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
 
     # ── LLM — Groq (OpenAI-compatible REST API) ───────────────────────────────
     groq_api_key: str = ""
-    llm_model: str = "llama-3.3-70b-versatile"
+    llm_model: str = "openai/gpt-oss-120b"
 
     @property
     def effective_groq_api_key(self) -> str:

@@ -1,11 +1,18 @@
 """
 app/rag/tools.py — Live database tools the chatbot can call mid-conversation.
 
-Every tool queries the REAL PostGIS schema:
-  - habitations(id, name, region_id, zone_class, hazard_prob, evacuees,
-                timeline, slope_class, rainfall_mm, discharge_cumecs,
-                dist_river_m, isolation_index, dest_id)
-  - regions(region_id, display_name, slug, hazard_types[])
+Every tool queries the REAL live pipeline tables (Prisma/Supabase PostgreSQL):
+  - "Zone" ("zoneId", "name", "state", "district", "population", "isRedZone",
+            "zoneColor", "worstHazard", "worstScore", "priority", "priorityScore",
+            "floodScore", "landslideScore", "erosionScore", "cloudburstScore",
+            "elevationM", "slopeClass", "lastAssessedAt", "isStale")
+  - "RelocationPlan" ("id", "zoneId", "totalEvacuees", "timeline", "shortfall",
+                      "isFullyAccommodated", "priorityRank", "notes")
+  - "RelocationAllocation" ("planId", "siteId", "allocatedPopulation",
+                            "distanceKm", "routeStatus", "estimatedTransitHours")
+  - "RelocationSite" ("id", "siteCode", "name", "district", "state",
+                      "sphereCapacity", "currentOccupancy", "remainingCapacity",
+                      "status")
 
 The LLM decides which tool to call based on the user's question.
 No guessing — if it needs live data, it calls a tool and gets real rows.
@@ -18,55 +25,71 @@ from langchain_core.tools import tool
 from app.rag.db import get_pg_connection
 
 
+def _fmt_ts(ts) -> str:
+    if ts is None:
+        return "unknown"
+    return ts.strftime("%Y-%m-%d %H:%M UTC") if hasattr(ts, "strftime") else str(ts)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Tool 1: Specific place / zone lookup
 # ──────────────────────────────────────────────────────────────────────────────
 @tool
 def get_zone_status(zone_name: str) -> str:
-    """Look up the CURRENT hazard zone classification (RED/YELLOW/GREEN) and
-    risk details for a specific habitation or village by name.
-    Use this whenever the user asks about a named place's current risk level,
-    evacuation need, or relocation status — never guess this from documents."""
+    """Look up the CURRENT hazard zone classification (RED/YELLOW/GREEN),
+    multi-hazard scores (flood, landslide, erosion, cloudburst), priority tier,
+    and last assessed timestamp for a specific monitored zone by name, zoneId,
+    or district. Use this whenever the user asks about a named place's live
+    risk level — never guess this from documents."""
     conn = None
     try:
         conn = get_pg_connection()
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT h.name, h.zone_class, h.hazard_prob, h.evacuees,
-                   h.timeline, h.slope_class, h.rainfall_mm,
-                   h.dist_river_m, r.display_name AS region_name,
-                   d.name AS dest_name
-            FROM habitations h
-            LEFT JOIN regions r ON r.region_id = h.region_id
-            LEFT JOIN habitations d ON d.id = h.dest_id
-            WHERE h.name ILIKE %s
+            SELECT z."zoneId", z."name", z."district", z."state",
+                   z."zoneColor"::text, z."isRedZone", z."worstHazard"::text,
+                   z."worstScore", z."priority"::text, z."priorityScore",
+                   z."floodScore", z."landslideScore", z."erosionScore",
+                   z."cloudburstScore", z."population", z."elevationM",
+                   z."slopeClass", z."lastAssessedAt", z."isStale"
+            FROM "Zone" z
+            WHERE z."name" ILIKE %s
+               OR z."zoneId" ILIKE %s
+               OR z."district" ILIKE %s
+            ORDER BY z."worstScore" DESC NULLS LAST
             LIMIT 5
             """,
-            (f"%{zone_name}%",),
+            (f"%{zone_name}%", f"%{zone_name}%", f"%{zone_name}%"),
         )
         rows = cur.fetchall()
         if not rows:
             return (
-                f"No habitation found matching '{zone_name}' in the database. "
+                f"No monitored zone found matching '{zone_name}' in the live Zone table. "
                 "Try a different spelling or use get_all_active_regions to see "
-                "available regions."
+                "all monitored zones."
             )
-        lines = [f"Hazard status for places matching '{zone_name}':"]
+        lines = [f"Live hazard status for zones matching '{zone_name}':"]
         for row in rows:
-            name, zone_class, prob, evacuees, timeline, slope, rain, dist, region, dest = row
-            prob_line = f"\n  Hazard probability: {prob:.2f}" if prob is not None else ""
+            (
+                zone_id, name, district, state, color, is_red, worst_hazard,
+                worst_score, priority, priority_score, flood, landslide,
+                erosion, cloudburst, population, elevation_m, slope_class,
+                last_assessed, is_stale,
+            ) = row
+            stale_note = " (stale)" if is_stale else ""
             lines.append(
-                f"\n• {name} ({region or 'unknown region'})"
-                f"\n  Zone: {(zone_class or 'unclassified').upper()}"
-                f"{prob_line}"
+                f"\n• {name} [{zone_id}] — {district}, {state}"
+                f"\n  Zone: {(color or 'UNKNOWN').upper()}{' (RED ZONE)' if is_red else ''}"
+                f"  |  Priority: {priority or 'NONE'} (score: {priority_score or 0:.2f})"
+                f"\n  Worst hazard: {worst_hazard or 'N/A'} ({worst_score or 0:.2f})"
+                f"\n  Scores — Flood: {flood or 0:.2f}, Landslide: {landslide or 0:.2f}, "
+                f"Erosion: {erosion or 0:.2f}, Cloudburst: {cloudburst or 0:.2f}"
+                f"\n  Population: {(population or 0):,}"
+                f"  |  Elevation: {f'{elevation_m:.0f} m' if elevation_m is not None else 'N/A'}"
+                f"  |  Slope: {slope_class or 'N/A'}"
+                f"\n  Last assessed: {_fmt_ts(last_assessed)}{stale_note}"
             )
-            if evacuees:
-                lines.append(f"  Evacuees: {evacuees:,}  |  Timeline: {timeline or 'N/A'}")
-            if dist:
-                lines.append(f"  Distance to river: {dist:.0f} m  |  Rainfall: {rain or 'N/A'} mm")
-            if dest:
-                lines.append(f"  Assigned relocation destination: {dest}")
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error while looking up '{zone_name}': {exc}"
@@ -76,14 +99,14 @@ def get_zone_status(zone_name: str) -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Tool 2: High-risk habitations listing
+# Tool 2: High-risk zones listing
 # ──────────────────────────────────────────────────────────────────────────────
 @tool
 def get_high_risk_habitations(region_slug: str = "") -> str:
-    """List all RED zone (highest risk) habitations, optionally filtered by
-    region slug (e.g. 'wayanad', 'joshimath', 'darjeeling').
-    Use for broad questions like 'which villages need immediate evacuation'
-    or 'list all red zone areas in [region]'."""
+    """List all RED zone (highest risk) monitored zones from the live Zone
+    table, optionally filtered by state, district, or zone name.
+    Use for broad questions like 'which areas need immediate evacuation'
+    or 'list all red zones in [state/district]'."""
     conn = None
     try:
         conn = get_pg_connection()
@@ -91,36 +114,47 @@ def get_high_risk_habitations(region_slug: str = "") -> str:
         if region_slug:
             cur.execute(
                 """
-                SELECT h.name, h.evacuees, h.timeline, r.display_name
-                FROM habitations h
-                JOIN regions r ON r.region_id = h.region_id
-                WHERE h.zone_class = 'red' AND r.slug ILIKE %s
-                ORDER BY h.hazard_prob DESC NULLS LAST
+                SELECT z."name", z."zoneId", z."district", z."state",
+                       z."worstHazard"::text, z."worstScore", z."priority"::text,
+                       z."population", z."lastAssessedAt"
+                FROM "Zone" z
+                WHERE (UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE)
+                  AND (
+                    z."state" ILIKE %s
+                    OR z."district" ILIKE %s
+                    OR z."name" ILIKE %s
+                    OR z."zoneId" ILIKE %s
+                  )
+                ORDER BY z."worstScore" DESC NULLS LAST
                 LIMIT 20
                 """,
-                (f"%{region_slug}%",),
+                (f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%"),
             )
         else:
             cur.execute(
                 """
-                SELECT h.name, h.evacuees, h.timeline, r.display_name
-                FROM habitations h
-                LEFT JOIN regions r ON r.region_id = h.region_id
-                WHERE h.zone_class = 'red'
-                ORDER BY h.hazard_prob DESC NULLS LAST
+                SELECT z."name", z."zoneId", z."district", z."state",
+                       z."worstHazard"::text, z."worstScore", z."priority"::text,
+                       z."population", z."lastAssessedAt"
+                FROM "Zone" z
+                WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE
+                ORDER BY z."worstScore" DESC NULLS LAST
                 LIMIT 20
                 """
             )
         rows = cur.fetchall()
         if not rows:
-            label = f"in '{region_slug}'" if region_slug else "overall"
-            return f"No RED zone habitations found {label}."
-        label = f"in {region_slug}" if region_slug else "across all regions"
-        lines = [f"Top RED zone habitations {label} (up to 20):"]
-        for name, evacuees, timeline, region in rows:
-            evac_str = f"{evacuees:,} evacuees" if evacuees else "evacuee count unknown"
-            tl_str = f"timeline: {timeline}" if timeline else ""
-            lines.append(f"• {name} ({region or '?'}) — {evac_str}  {tl_str}".strip())
+            label = f"matching '{region_slug}'" if region_slug else "overall"
+            return f"No RED zones found {label} in the live Zone table."
+        label = f"matching '{region_slug}'" if region_slug else "across all monitored areas"
+        lines = [f"Top RED zones {label} (up to 20):"]
+        for name, zone_id, district, state, worst_hazard, worst_score, priority, pop, last_assessed in rows:
+            lines.append(
+                f"• {name} [{zone_id}] ({district}, {state}) — "
+                f"{worst_hazard or 'N/A'} {worst_score or 0:.2f}, "
+                f"priority: {priority or 'NONE'}, pop: {(pop or 0):,}, "
+                f"assessed: {_fmt_ts(last_assessed)}"
+            )
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error: {exc}"
@@ -130,46 +164,51 @@ def get_high_risk_habitations(region_slug: str = "") -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Tool 3: Region-level summary statistics
+# Tool 3: Region / state / district summary statistics
 # ──────────────────────────────────────────────────────────────────────────────
 @tool
 def get_region_summary(region_slug: str) -> str:
-    """Get a risk summary for an entire region: count of Red/Yellow/Green
-    habitations, total evacuees at risk, and hazard types monitored.
-    Use for questions like 'summarise the situation in Wayanad' or
-    'how many red zones are there in Joshimath?'"""
+    """Get a live risk summary for a state, district, or zone name from the
+    Zone table: count of Red/Yellow/Green zones, total population in Red zones,
+    and peak hazard score.
+    Use for questions like 'summarise the situation in Uttarakhand' or
+    'how many red zones are there in Wayanad?'"""
     conn = None
     try:
         conn = get_pg_connection()
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT r.display_name, r.hazard_types,
-                   COUNT(*) FILTER (WHERE h.zone_class = 'red')   AS red_count,
-                   COUNT(*) FILTER (WHERE h.zone_class = 'yellow') AS yellow_count,
-                   COUNT(*) FILTER (WHERE h.zone_class = 'green' OR h.zone_class IS NULL) AS green_count,
-                   COALESCE(SUM(h.evacuees) FILTER (WHERE h.zone_class = 'red'), 0) AS red_evacuees
-            FROM regions r
-            LEFT JOIN habitations h ON h.region_id = r.region_id
-            WHERE r.slug ILIKE %s OR r.display_name ILIKE %s
-            GROUP BY r.display_name, r.hazard_types
+            SELECT
+              COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE) AS red_count,
+              COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'YELLOW') AS yellow_count,
+              COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'GREEN' OR z."zoneColor" IS NULL) AS green_count,
+              COALESCE(SUM(z."population") FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE), 0) AS red_pop,
+              MAX(z."worstScore") AS peak_score,
+              MAX(z."lastAssessedAt") AS latest_assessed
+            FROM "Zone" z
+            WHERE z."state" ILIKE %s
+               OR z."district" ILIKE %s
+               OR z."name" ILIKE %s
+               OR z."zoneId" ILIKE %s
             """,
-            (f"%{region_slug}%", f"%{region_slug}%"),
+            (f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%"),
         )
         row = cur.fetchone()
-        if not row:
+        red, yellow, green, red_pop, peak_score, latest_assessed = row or (0, 0, 0, 0, None, None)
+        if (red + yellow + green) == 0:
             return (
-                f"No region found matching '{region_slug}'. "
-                "Use get_all_active_regions() to see available region slugs."
+                f"No monitored zones found matching '{region_slug}'. "
+                "Use get_all_active_regions() to see available states and districts."
             )
-        display_name, hazard_types, red, yellow, green, red_evac = row
-        hazards = ", ".join(hazard_types) if hazard_types else "N/A"
+        peak_str = f"{peak_score:.2f}" if peak_score is not None else "N/A"
         return (
-            f"Risk summary for {display_name}:\n"
-            f"  🔴 Red zone:    {red} habitations  ({red_evac:,} evacuees at risk)\n"
-            f"  🟡 Yellow zone: {yellow} habitations\n"
-            f"  🟢 Green/Safe:  {green} habitations\n"
-            f"  Monitored hazards: {hazards}"
+            f"Live risk summary for '{region_slug}':\n"
+            f"  🔴 Red zone:    {red} zones  ({red_pop:,} population at risk)\n"
+            f"  🟡 Yellow zone: {yellow} zones\n"
+            f"  🟢 Green/Safe:  {green} zones\n"
+            f"  Peak hazard score: {peak_str}\n"
+            f"  Latest assessment: {_fmt_ts(latest_assessed)}"
         )
     except Exception as exc:
         return f"Database error: {exc}"
@@ -179,53 +218,74 @@ def get_region_summary(region_slug: str) -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Tool 4: Relocation plan for a specific habitation
+# Tool 4: Relocation plan for a specific zone
 # ──────────────────────────────────────────────────────────────────────────────
 @tool
 def get_relocation_plan(habitation_name: str) -> str:
-    """Look up where people from a specific RED/YELLOW zone habitation are
-    planned to be relocated. Returns the destination site name and distance.
-    Use for 'where will people from X be relocated?' or 'what is the
-    relocation plan for [village]?'"""
+    """Look up the live relocation plan for a specific monitored zone from
+    RelocationPlan, RelocationAllocation, and RelocationSite tables.
+    Returns evacuee counts, timeline, assigned shelter sites, distances, and
+    route status."""
     conn = None
     try:
         conn = get_pg_connection()
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT h.name, h.zone_class, h.evacuees, h.timeline,
-                   d.name AS dest_name,
-                   ROUND(
-                     ST_Distance(h.geom::geography, d.geom::geography) / 1000.0, 1
-                   ) AS dist_km
-            FROM habitations h
-            LEFT JOIN habitations d ON d.id = h.dest_id
-            WHERE h.name ILIKE %s
-            LIMIT 3
+            SELECT z."name", z."zoneId", z."zoneColor"::text,
+                   p."totalEvacuees", p."timeline", p."shortfall",
+                   p."isFullyAccommodated", p."notes",
+                   s."name" AS site_name, s."district" AS site_district,
+                   a."allocatedPopulation", a."distanceKm",
+                   a."routeStatus"::text, a."estimatedTransitHours"
+            FROM "Zone" z
+            LEFT JOIN "RelocationPlan" p ON p."zoneId" = z."zoneId"
+            LEFT JOIN "RelocationAllocation" a ON a."planId" = p."id"
+            LEFT JOIN "RelocationSite" s ON s."id" = a."siteId"
+            WHERE z."name" ILIKE %s
+               OR z."zoneId" ILIKE %s
+               OR z."district" ILIKE %s
+            ORDER BY z."worstScore" DESC NULLS LAST, a."distanceKm" ASC NULLS LAST
+            LIMIT 10
             """,
-            (f"%{habitation_name}%",),
+            (f"%{habitation_name}%", f"%{habitation_name}%", f"%{habitation_name}%"),
         )
         rows = cur.fetchall()
         if not rows:
-            return f"No habitation found matching '{habitation_name}'."
+            return f"No monitored zone found matching '{habitation_name}' in the live Zone table."
+
         lines = []
-        for name, zone_class, evacuees, timeline, dest, dist_km in rows:
-            if not dest:
+        seen_zones = set()
+        for row in rows:
+            (
+                z_name, z_id, color, total_evac, timeline, shortfall,
+                accommodated, notes, site_name, site_district,
+                alloc_pop, dist_km, route_status, transit_hrs,
+            ) = row
+            if z_id not in seen_zones:
+                seen_zones.add(z_id)
+                if total_evac is None:
+                    lines.append(
+                        f"• {z_name} [{z_id}] ({(color or 'UNKNOWN').upper()}) — "
+                        "no relocation plan assigned yet."
+                    )
+                    continue
+                acc_str = "fully accommodated" if accommodated else f"shortfall: {shortfall or 0:,}"
                 lines.append(
-                    f"• {name} ({(zone_class or 'unclassified').upper()}) — "
-                    "no relocation destination assigned yet."
+                    f"• {z_name} [{z_id}] ({(color or 'UNKNOWN').upper()}) — "
+                    f"{total_evac:,} evacuees, timeline: {timeline or 'N/A'} ({acc_str})"
                 )
-            else:
-                evac_str = f"{evacuees:,} people" if evacuees else "evacuee count unknown"
-                dist_str = f" (~{dist_km} km away)" if dist_km else ""
+                if notes:
+                    lines.append(f"  Notes: {notes}")
+            if site_name:
+                transit_str = f", ~{transit_hrs:.1f} hrs" if transit_hrs is not None else ""
                 lines.append(
-                    f"• {name} ({(zone_class or '?').upper()}) → "
-                    f"{dest}{dist_str}\n"
-                    f"  {evac_str} to relocate.  Timeline: {timeline or 'not specified'}"
+                    f"  → Site: {site_name} ({site_district or '?'}) | "
+                    f"allocated: {(alloc_pop or 0):,} | distance: {dist_km or 0:.1f} km{transit_str} | "
+                    f"route: {route_status or 'CLEAR'}"
                 )
         return "\n".join(lines)
     except Exception as exc:
-        # ST_Distance may fail if geom column not present — fallback gracefully
         return f"Relocation lookup error for '{habitation_name}': {exc}"
     finally:
         if conn:
@@ -233,30 +293,105 @@ def get_relocation_plan(habitation_name: str) -> str:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Tool 5: List all monitored regions
+# Tool 5: List all monitored zones grouped by state
 # ──────────────────────────────────────────────────────────────────────────────
 @tool
 def get_all_active_regions() -> str:
-    """List all disaster-prone regions being monitored by Rescue Arc, with
-    their hazard types.  Use for 'which regions are covered?' or 'what areas
-    does this system monitor?'"""
+    """List all active monitored states, districts, and zones from the live
+    Zone table with current counts of Red/Yellow/Green zones.
+    Use for 'which regions are covered?' or 'what areas does this system monitor?'"""
     conn = None
     try:
         conn = get_pg_connection()
         cur = conn.cursor()
         cur.execute(
-            "SELECT display_name, slug, hazard_types FROM regions ORDER BY display_name;"
+            """
+            SELECT z."state",
+                   COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE) AS red_count,
+                   COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'YELLOW') AS yellow_count,
+                   COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'GREEN' OR z."zoneColor" IS NULL) AS green_count,
+                   STRING_AGG(z."name", ', ' ORDER BY z."name") AS zone_names
+            FROM "Zone" z
+            GROUP BY z."state"
+            ORDER BY z."state";
+            """
         )
         rows = cur.fetchall()
         if not rows:
-            return "No regions found in the database."
-        lines = ["Regions monitored by Rescue Arc:"]
-        for display_name, slug, hazard_types in rows:
-            hazards = ", ".join(hazard_types) if hazard_types else "N/A"
-            lines.append(f"• {display_name} (slug: {slug}) — hazards: {hazards}")
+            return "No zones found in the live Zone table."
+        lines = ["Active monitored areas in the live Zone table:"]
+        for state, total, red, yellow, green, zone_names in rows:
+            lines.append(
+                f"• {state} ({total} zones — 🔴 {red}, 🟡 {yellow}, 🟢 {green}): {zone_names}"
+            )
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error: {exc}"
+    finally:
+        if conn:
+            conn.close()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Tool 6: Nearest monitored zones by GPS coordinates
+# ──────────────────────────────────────────────────────────────────────────────
+@tool
+def get_hazard_by_coordinates(lat: float, lng: float) -> str:
+    """Find the nearest monitored hazard zones in the live Zone table to a
+    user's GPS coordinates (latitude, longitude). Uses Haversine distance in km.
+    Use this whenever user location coordinates are provided and the user asks
+    about 'my area', 'near me', 'here', or local hazard risk."""
+    conn = None
+    try:
+        conn = get_pg_connection()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT z."zoneId", z."name", z."district", z."state",
+                   z."zoneColor"::text, z."isRedZone", z."worstHazard"::text,
+                   z."worstScore", z."priority"::text,
+                   z."floodScore", z."landslideScore", z."erosionScore",
+                   z."cloudburstScore", z."population", z."lastAssessedAt",
+                   ROUND((
+                     6371.0 * ACOS(
+                       LEAST(1.0, GREATEST(-1.0,
+                         COS(RADIANS(%s)) * COS(RADIANS(z."lat"))
+                         * COS(RADIANS(z."lng") - RADIANS(%s))
+                         + SIN(RADIANS(%s)) * SIN(RADIANS(z."lat"))
+                       ))
+                     )
+                   )::numeric, 1) AS dist_km
+            FROM "Zone" z
+            WHERE z."lat" IS NOT NULL AND z."lng" IS NOT NULL
+            ORDER BY dist_km ASC
+            LIMIT 3
+            """,
+            (lat, lng, lat),
+        )
+        rows = cur.fetchall()
+        if not rows:
+            return "No monitored zones with coordinates found in the live Zone table."
+
+        lines = [f"Nearest monitored zones to coordinates ({lat:.4f}, {lng:.4f}):"]
+        for row in rows:
+            (
+                zone_id, name, district, state, color, is_red, worst_hazard,
+                worst_score, priority, flood, landslide, erosion, cloudburst,
+                population, last_assessed, dist_km,
+            ) = row
+            lines.append(
+                f"\n• {name} [{zone_id}] — {district}, {state} (~{dist_km} km away)"
+                f"\n  Zone: {(color or 'UNKNOWN').upper()}{' (RED ZONE)' if is_red else ''}"
+                f"  |  Priority: {priority or 'NONE'}"
+                f"\n  Worst hazard: {worst_hazard or 'N/A'} ({worst_score or 0:.2f})"
+                f"\n  Scores — Flood: {flood or 0:.2f}, Landslide: {landslide or 0:.2f}, "
+                f"Erosion: {erosion or 0:.2f}, Cloudburst: {cloudburst or 0:.2f}"
+                f"\n  Population: {(population or 0):,}  |  Last assessed: {_fmt_ts(last_assessed)}"
+            )
+        return "\n".join(lines)
+    except Exception as exc:
+        return f"Database error while checking location ({lat}, {lng}): {exc}"
     finally:
         if conn:
             conn.close()
@@ -269,4 +404,5 @@ AVAILABLE_TOOLS = [
     get_region_summary,
     get_relocation_plan,
     get_all_active_regions,
+    get_hazard_by_coordinates,
 ]

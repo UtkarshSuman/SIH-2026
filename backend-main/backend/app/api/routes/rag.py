@@ -84,7 +84,10 @@ async def rag_chat(req: ChatRequest):
     from app.rag.chain import prepare_rag_stream
 
     history = [m.model_dump() for m in req.history] if req.history else []
-    token_stream, meta = await prepare_rag_stream(req.message, history=history)
+    user_location = req.user_location.model_dump() if req.user_location else None
+    token_stream, meta = await prepare_rag_stream(
+        req.message, history=history, user_location=user_location
+    )
 
     headers = {
         "Cache-Control": "no-cache, no-transform",
@@ -234,53 +237,59 @@ async def rag_db_context(region: str = Query(default="", description="Region slu
         conn = get_pg_connection()
         cur = conn.cursor()
 
-        # Zone counts
+        # Zone counts from the live Zone table (written by the hazard pipeline)
         if region:
             cur.execute(
                 """
                 SELECT
-                  COUNT(*) FILTER (WHERE h.zone_class = 'red')    AS red,
-                  COUNT(*) FILTER (WHERE h.zone_class = 'yellow') AS yellow,
-                  COUNT(*) FILTER (WHERE h.zone_class NOT IN ('red','yellow') OR h.zone_class IS NULL) AS green
-                FROM habitations h
-                JOIN regions r ON r.region_id = h.region_id
-                WHERE r.slug ILIKE %s
+                  COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE) AS red,
+                  COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'YELLOW') AS yellow,
+                  COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'GREEN' OR z."zoneColor" IS NULL) AS green
+                FROM "Zone" z
+                WHERE z."state" ILIKE %s
+                   OR z."district" ILIKE %s
+                   OR z."name" ILIKE %s
+                   OR z."zoneId" ILIKE %s
                 """,
-                (f"%{region}%",),
+                (f"%{region}%", f"%{region}%", f"%{region}%", f"%{region}%"),
             )
         else:
             cur.execute(
                 """
                 SELECT
-                  COUNT(*) FILTER (WHERE zone_class = 'red')    AS red,
-                  COUNT(*) FILTER (WHERE zone_class = 'yellow') AS yellow,
-                  COUNT(*) FILTER (WHERE zone_class NOT IN ('red','yellow') OR zone_class IS NULL) AS green
-                FROM habitations
+                  COUNT(*) FILTER (WHERE UPPER("zoneColor"::text) = 'RED' OR "isRedZone" = TRUE) AS red,
+                  COUNT(*) FILTER (WHERE UPPER("zoneColor"::text) = 'YELLOW') AS yellow,
+                  COUNT(*) FILTER (WHERE UPPER("zoneColor"::text) = 'GREEN' OR "zoneColor" IS NULL) AS green
+                FROM "Zone"
                 """
             )
         counts = cur.fetchone()
         red_count, yellow_count, green_count = (counts or (0, 0, 0))
 
-        # Top 10 red-zone habitations
+        # Top 10 red zones
         if region:
             cur.execute(
                 """
-                SELECT h.name, h.evacuees, r.display_name
-                FROM habitations h
-                JOIN regions r ON r.region_id = h.region_id
-                WHERE h.zone_class = 'red' AND r.slug ILIKE %s
-                ORDER BY h.hazard_prob DESC NULLS LAST LIMIT 10
+                SELECT z."name", z."population", z."state"
+                FROM "Zone" z
+                WHERE (UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE)
+                  AND (
+                    z."state" ILIKE %s
+                    OR z."district" ILIKE %s
+                    OR z."name" ILIKE %s
+                    OR z."zoneId" ILIKE %s
+                  )
+                ORDER BY z."worstScore" DESC NULLS LAST LIMIT 10
                 """,
-                (f"%{region}%",),
+                (f"%{region}%", f"%{region}%", f"%{region}%", f"%{region}%"),
             )
         else:
             cur.execute(
                 """
-                SELECT h.name, h.evacuees, r.display_name
-                FROM habitations h
-                LEFT JOIN regions r ON r.region_id = h.region_id
-                WHERE h.zone_class = 'red'
-                ORDER BY h.hazard_prob DESC NULLS LAST LIMIT 10
+                SELECT z."name", z."population", z."state"
+                FROM "Zone" z
+                WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE
+                ORDER BY z."worstScore" DESC NULLS LAST LIMIT 10
                 """
             )
         top_red = [
@@ -288,8 +297,8 @@ async def rag_db_context(region: str = Query(default="", description="Region slu
             for r in cur.fetchall()
         ]
 
-        # All regions
-        cur.execute("SELECT slug FROM regions ORDER BY display_name;")
+        # All states present in Zone
+        cur.execute('SELECT DISTINCT "state" FROM "Zone" ORDER BY "state";')
         regions_available = [r[0] for r in cur.fetchall()]
 
         return DBContextResponse(

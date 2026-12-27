@@ -5,6 +5,11 @@
  */
 import { useCallback, useRef, useState } from "react";
 
+export interface UserLocation {
+  lat: number;
+  lng: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -41,7 +46,7 @@ export function useChatStream() {
     setIsStreaming(false);
   }, []);
 
-  const sendMessage = useCallback(async (content: string) => {
+  const sendMessage = useCallback(async (content: string, location?: UserLocation | null) => {
     const trimmed = content.trim();
     if (!trimmed) return;
 
@@ -69,10 +74,14 @@ export function useChatStream() {
     abortControllerRef.current = controller;
 
     try {
+      const payload: Record<string, unknown> = { message: trimmed, history };
+      if (location) {
+        payload.location = location;
+      }
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: trimmed, history }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
 

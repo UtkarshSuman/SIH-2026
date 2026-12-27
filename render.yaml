@@ -29,3 +29,7 @@ services:
         value: supabase
       - key: EMBEDDING_MODEL
         value: text-embedding-004
+      - key: LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash

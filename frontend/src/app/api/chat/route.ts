@@ -11,7 +11,11 @@
  */
 
 import { NextRequest } from "next/server";
-import { streamRagChat, type ChatHistoryTurn } from "@/server/services/rag-client";
+import {
+  streamRagChat,
+  type ChatHistoryTurn,
+  type UserLocation,
+} from "@/server/services/rag-client";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +23,7 @@ export async function POST(req: NextRequest) {
   try {
     let userMessage = "";
     let history: ChatHistoryTurn[] = [];
+    let userLocation: UserLocation | null = null;
 
     try {
       const body = await req.json();
@@ -35,6 +40,19 @@ export async function POST(req: NextRequest) {
           .slice(-6)
           .map((m: any) => ({ role: m.role, content: m.content.trim() }));
       }
+      if (
+        body.location &&
+        typeof body.location.lat === "number" &&
+        typeof body.location.lng === "number" &&
+        Number.isFinite(body.location.lat) &&
+        Number.isFinite(body.location.lng) &&
+        body.location.lat >= -90 &&
+        body.location.lat <= 90 &&
+        body.location.lng >= -180 &&
+        body.location.lng <= 180
+      ) {
+        userLocation = { lat: body.location.lat, lng: body.location.lng };
+      }
     } catch {
       return new Response("Invalid JSON request body.", { status: 400 });
     }
@@ -43,7 +61,7 @@ export async function POST(req: NextRequest) {
       return new Response("Missing message field.", { status: 400 });
     }
 
-    const upstream = await streamRagChat(userMessage, history);
+    const upstream = await streamRagChat(userMessage, history, userLocation);
 
     const responseHeaders: Record<string, string> = {
       "Content-Type": "text/event-stream; charset=utf-8",

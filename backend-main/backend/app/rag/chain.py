@@ -303,6 +303,7 @@ async def _stream_gemini_messages(messages: list[Any]) -> AsyncIterator[str]:
 async def prepare_rag_stream(
     question: str,
     history: list[dict[str, str]] | None = None,
+    user_location: dict[str, float] | None = None,
 ) -> tuple[AsyncIterator[str], RagStreamMetadata]:
     """
     Retrieve vector context and run tool-calling decision BEFORE returning
@@ -321,7 +322,19 @@ async def prepare_rag_stream(
     context, sources = _format_docs_context(docs)
     meta.rag_sources = sources
 
-    system_prompt = f"{SYSTEM_PROMPT}\n\nDocument context:\n{context}"
+    location_block = ""
+    if user_location and "lat" in user_location and "lng" in user_location:
+        lat = user_location["lat"]
+        lng = user_location["lng"]
+        location_block = (
+            f"\n\nUser GPS Location (shared with permission): lat={lat:.5f}, lng={lng:.5f}\n"
+            "If the user asks about their current location, nearby risks, 'my area', "
+            "'here', or general safety, call get_hazard_by_coordinates(lat, lng) to "
+            "check the nearest monitored hazard zone(s) in the live database. Always "
+            "mention how far away the nearest monitored zone is in km."
+        )
+
+    system_prompt = f"{SYSTEM_PROMPT}{location_block}\n\nDocument context:\n{context}"
 
     providers = _provider_order()
     if not providers:
