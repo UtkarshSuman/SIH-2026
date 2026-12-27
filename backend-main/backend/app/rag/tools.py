@@ -1,11 +1,11 @@
 """
 app/rag/tools.py — Live database tools the chatbot can call mid-conversation.
 
-Every tool queries the REAL live pipeline tables (Prisma/Supabase PostgreSQL):
-  - "Zone" ("zoneId", "name", "state", "district", "population", "isRedZone",
-            "zoneColor", "worstHazard", "worstScore", "priority", "priorityScore",
-            "floodScore", "landslideScore", "erosionScore", "cloudburstScore",
-            "elevationM", "slopeClass", "lastAssessedAt", "isStale")
+Every tool reads the REAL live pipeline tables (Prisma/Supabase PostgreSQL):
+  - "Zone" ("zoneId", "name", "state", "district", "lat", "lng", "population",
+            "isRedZone", "zoneColor", "worstHazard", "worstScore", "priority",
+            "priorityScore", "floodScore", "landslideScore", "erosionScore",
+            "cloudburstScore", "elevationM", "slopeClass", "lastAssessedAt", "isStale")
   - "RelocationPlan" ("id", "zoneId", "totalEvacuees", "timeline", "shortfall",
                       "isFullyAccommodated", "priorityRank", "notes")
   - "RelocationAllocation" ("planId", "siteId", "allocatedPopulation",
@@ -14,21 +14,59 @@ Every tool queries the REAL live pipeline tables (Prisma/Supabase PostgreSQL):
                       "sphereCapacity", "currentOccupancy", "remainingCapacity",
                       "status")
 
-The LLM decides which tool to call based on the user's question.
-No guessing — if it needs live data, it calls a tool and gets real rows.
+Uses Supabase PostgREST (HTTPS/443) so it works reliably on Render's IPv4-only
+network (where direct IPv6 Postgres port 5432 is unreachable).
 
-INSTALLATION: pip install langchain-core psycopg2-binary
+INSTALLATION: pip install langchain-core httpx
 """
 from __future__ import annotations
 
+import math
+from typing import Any
+
 from langchain_core.tools import tool
-from app.rag.db import get_pg_connection
+from app.rag.db import sb_get
+
+_ZONE_SELECT = (
+    "zoneId,name,district,state,lat,lng,zoneColor,isRedZone,worstHazard,"
+    "worstScore,priority,priorityScore,floodScore,landslideScore,erosionScore,"
+    "cloudburstScore,population,elevationM,slopeClass,lastAssessedAt,isStale"
+)
 
 
-def _fmt_ts(ts) -> str:
-    if ts is None:
+def _fmt_ts(ts: Any) -> str:
+    if not ts:
         return "unknown"
-    return ts.strftime("%Y-%m-%d %H:%M UTC") if hasattr(ts, "strftime") else str(ts)
+    if hasattr(ts, "strftime"):
+        return ts.strftime("%Y-%m-%d %H:%M UTC")
+    return str(ts)[:16].replace("T", " ") + " UTC"
+
+
+def _is_red(z: dict[str, Any]) -> bool:
+    return str(z.get("zoneColor") or "").upper() == "RED" or bool(z.get("isRedZone"))
+
+
+def _matches(z: dict[str, Any], query: str) -> bool:
+    q = query.strip().lower()
+    if not q:
+        return True
+    for field in ("name", "zoneId", "district", "state"):
+        if q in str(z.get(field) or "").lower():
+            return True
+    return False
+
+
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def _load_zones() -> list[dict[str, Any]]:
+    return sb_get("Zone", {"select": _ZONE_SELECT, "order": "worstScore.desc.nullslast"})
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -41,28 +79,8 @@ def get_zone_status(zone_name: str) -> str:
     and last assessed timestamp for a specific monitored zone by name, zoneId,
     or district. Use this whenever the user asks about a named place's live
     risk level — never guess this from documents."""
-    conn = None
     try:
-        conn = get_pg_connection()
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT z."zoneId", z."name", z."district", z."state",
-                   z."zoneColor"::text, z."isRedZone", z."worstHazard"::text,
-                   z."worstScore", z."priority"::text, z."priorityScore",
-                   z."floodScore", z."landslideScore", z."erosionScore",
-                   z."cloudburstScore", z."population", z."elevationM",
-                   z."slopeClass", z."lastAssessedAt", z."isStale"
-            FROM "Zone" z
-            WHERE z."name" ILIKE %s
-               OR z."zoneId" ILIKE %s
-               OR z."district" ILIKE %s
-            ORDER BY z."worstScore" DESC NULLS LAST
-            LIMIT 5
-            """,
-            (f"%{zone_name}%", f"%{zone_name}%", f"%{zone_name}%"),
-        )
-        rows = cur.fetchall()
+        rows = [z for z in _load_zones() if _matches(z, zone_name)][:5]
         if not rows:
             return (
                 f"No monitored zone found matching '{zone_name}' in the live Zone table. "
@@ -70,32 +88,28 @@ def get_zone_status(zone_name: str) -> str:
                 "all monitored zones."
             )
         lines = [f"Live hazard status for zones matching '{zone_name}':"]
-        for row in rows:
-            (
-                zone_id, name, district, state, color, is_red, worst_hazard,
-                worst_score, priority, priority_score, flood, landslide,
-                erosion, cloudburst, population, elevation_m, slope_class,
-                last_assessed, is_stale,
-            ) = row
-            stale_note = " (stale)" if is_stale else ""
+        for z in rows:
+            color = str(z.get("zoneColor") or "UNKNOWN").upper()
+            stale_note = " (stale)" if z.get("isStale") else ""
+            elev = z.get("elevationM")
+            elev_str = f"{elev:.0f} m" if elev is not None else "N/A"
             lines.append(
-                f"\n• {name} [{zone_id}] — {district}, {state}"
-                f"\n  Zone: {(color or 'UNKNOWN').upper()}{' (RED ZONE)' if is_red else ''}"
-                f"  |  Priority: {priority or 'NONE'} (score: {priority_score or 0:.2f})"
-                f"\n  Worst hazard: {worst_hazard or 'N/A'} ({worst_score or 0:.2f})"
-                f"\n  Scores — Flood: {flood or 0:.2f}, Landslide: {landslide or 0:.2f}, "
-                f"Erosion: {erosion or 0:.2f}, Cloudburst: {cloudburst or 0:.2f}"
-                f"\n  Population: {(population or 0):,}"
-                f"  |  Elevation: {f'{elevation_m:.0f} m' if elevation_m is not None else 'N/A'}"
-                f"  |  Slope: {slope_class or 'N/A'}"
-                f"\n  Last assessed: {_fmt_ts(last_assessed)}{stale_note}"
+                f"\n• {z.get('name')} [{z.get('zoneId')}] — {z.get('district')}, {z.get('state')}"
+                f"\n  Zone: {color}{' (RED ZONE)' if z.get('isRedZone') else ''}"
+                f"  |  Priority: {z.get('priority') or 'NONE'} (score: {(z.get('priorityScore') or 0):.2f})"
+                f"\n  Worst hazard: {z.get('worstHazard') or 'N/A'} ({(z.get('worstScore') or 0):.2f})"
+                f"\n  Scores — Flood: {(z.get('floodScore') or 0):.2f}, "
+                f"Landslide: {(z.get('landslideScore') or 0):.2f}, "
+                f"Erosion: {(z.get('erosionScore') or 0):.2f}, "
+                f"Cloudburst: {(z.get('cloudburstScore') or 0):.2f}"
+                f"\n  Population: {(z.get('population') or 0):,}"
+                f"  |  Elevation: {elev_str}"
+                f"  |  Slope: {z.get('slopeClass') or 'N/A'}"
+                f"\n  Last assessed: {_fmt_ts(z.get('lastAssessedAt'))}{stale_note}"
             )
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error while looking up '{zone_name}': {exc}"
-    finally:
-        if conn:
-            conn.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -107,60 +121,26 @@ def get_high_risk_habitations(region_slug: str = "") -> str:
     table, optionally filtered by state, district, or zone name.
     Use for broad questions like 'which areas need immediate evacuation'
     or 'list all red zones in [state/district]'."""
-    conn = None
     try:
-        conn = get_pg_connection()
-        cur = conn.cursor()
-        if region_slug:
-            cur.execute(
-                """
-                SELECT z."name", z."zoneId", z."district", z."state",
-                       z."worstHazard"::text, z."worstScore", z."priority"::text,
-                       z."population", z."lastAssessedAt"
-                FROM "Zone" z
-                WHERE (UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE)
-                  AND (
-                    z."state" ILIKE %s
-                    OR z."district" ILIKE %s
-                    OR z."name" ILIKE %s
-                    OR z."zoneId" ILIKE %s
-                  )
-                ORDER BY z."worstScore" DESC NULLS LAST
-                LIMIT 20
-                """,
-                (f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%"),
-            )
-        else:
-            cur.execute(
-                """
-                SELECT z."name", z."zoneId", z."district", z."state",
-                       z."worstHazard"::text, z."worstScore", z."priority"::text,
-                       z."population", z."lastAssessedAt"
-                FROM "Zone" z
-                WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE
-                ORDER BY z."worstScore" DESC NULLS LAST
-                LIMIT 20
-                """
-            )
-        rows = cur.fetchall()
+        rows = [
+            z for z in _load_zones()
+            if _is_red(z) and (not region_slug or _matches(z, region_slug))
+        ][:20]
         if not rows:
             label = f"matching '{region_slug}'" if region_slug else "overall"
             return f"No RED zones found {label} in the live Zone table."
         label = f"matching '{region_slug}'" if region_slug else "across all monitored areas"
         lines = [f"Top RED zones {label} (up to 20):"]
-        for name, zone_id, district, state, worst_hazard, worst_score, priority, pop, last_assessed in rows:
+        for z in rows:
             lines.append(
-                f"• {name} [{zone_id}] ({district}, {state}) — "
-                f"{worst_hazard or 'N/A'} {worst_score or 0:.2f}, "
-                f"priority: {priority or 'NONE'}, pop: {(pop or 0):,}, "
-                f"assessed: {_fmt_ts(last_assessed)}"
+                f"• {z.get('name')} [{z.get('zoneId')}] ({z.get('district')}, {z.get('state')}) — "
+                f"{z.get('worstHazard') or 'N/A'} {(z.get('worstScore') or 0):.2f}, "
+                f"priority: {z.get('priority') or 'NONE'}, pop: {(z.get('population') or 0):,}, "
+                f"assessed: {_fmt_ts(z.get('lastAssessedAt'))}"
             )
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error: {exc}"
-    finally:
-        if conn:
-            conn.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -173,48 +153,29 @@ def get_region_summary(region_slug: str) -> str:
     and peak hazard score.
     Use for questions like 'summarise the situation in Uttarakhand' or
     'how many red zones are there in Wayanad?'"""
-    conn = None
     try:
-        conn = get_pg_connection()
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT
-              COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE) AS red_count,
-              COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'YELLOW') AS yellow_count,
-              COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'GREEN' OR z."zoneColor" IS NULL) AS green_count,
-              COALESCE(SUM(z."population") FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE), 0) AS red_pop,
-              MAX(z."worstScore") AS peak_score,
-              MAX(z."lastAssessedAt") AS latest_assessed
-            FROM "Zone" z
-            WHERE z."state" ILIKE %s
-               OR z."district" ILIKE %s
-               OR z."name" ILIKE %s
-               OR z."zoneId" ILIKE %s
-            """,
-            (f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%", f"%{region_slug}%"),
-        )
-        row = cur.fetchone()
-        red, yellow, green, red_pop, peak_score, latest_assessed = row or (0, 0, 0, 0, None, None)
-        if (red + yellow + green) == 0:
+        rows = [z for z in _load_zones() if _matches(z, region_slug)]
+        if not rows:
             return (
                 f"No monitored zones found matching '{region_slug}'. "
                 "Use get_all_active_regions() to see available states and districts."
             )
-        peak_str = f"{peak_score:.2f}" if peak_score is not None else "N/A"
+        red_rows = [z for z in rows if _is_red(z)]
+        yellow_rows = [z for z in rows if not _is_red(z) and str(z.get("zoneColor") or "").upper() == "YELLOW"]
+        green_count = len(rows) - len(red_rows) - len(yellow_rows)
+        red_pop = sum(int(z.get("population") or 0) for z in red_rows)
+        peak_score = max((float(z.get("worstScore") or 0) for z in rows), default=0.0)
+        latest_ts = max((str(z.get("lastAssessedAt") or "") for z in rows), default="")
         return (
             f"Live risk summary for '{region_slug}':\n"
-            f"  🔴 Red zone:    {red} zones  ({red_pop:,} population at risk)\n"
-            f"  🟡 Yellow zone: {yellow} zones\n"
-            f"  🟢 Green/Safe:  {green} zones\n"
-            f"  Peak hazard score: {peak_str}\n"
-            f"  Latest assessment: {_fmt_ts(latest_assessed)}"
+            f"  🔴 Red zone:    {len(red_rows)} zones  ({red_pop:,} population at risk)\n"
+            f"  🟡 Yellow zone: {len(yellow_rows)} zones\n"
+            f"  🟢 Green/Safe:  {green_count} zones\n"
+            f"  Peak hazard score: {peak_score:.2f}\n"
+            f"  Latest assessment: {_fmt_ts(latest_ts)}"
         )
     except Exception as exc:
         return f"Database error: {exc}"
-    finally:
-        if conn:
-            conn.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -226,70 +187,48 @@ def get_relocation_plan(habitation_name: str) -> str:
     RelocationPlan, RelocationAllocation, and RelocationSite tables.
     Returns evacuee counts, timeline, assigned shelter sites, distances, and
     route status."""
-    conn = None
     try:
-        conn = get_pg_connection()
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT z."name", z."zoneId", z."zoneColor"::text,
-                   p."totalEvacuees", p."timeline", p."shortfall",
-                   p."isFullyAccommodated", p."notes",
-                   s."name" AS site_name, s."district" AS site_district,
-                   a."allocatedPopulation", a."distanceKm",
-                   a."routeStatus"::text, a."estimatedTransitHours"
-            FROM "Zone" z
-            LEFT JOIN "RelocationPlan" p ON p."zoneId" = z."zoneId"
-            LEFT JOIN "RelocationAllocation" a ON a."planId" = p."id"
-            LEFT JOIN "RelocationSite" s ON s."id" = a."siteId"
-            WHERE z."name" ILIKE %s
-               OR z."zoneId" ILIKE %s
-               OR z."district" ILIKE %s
-            ORDER BY z."worstScore" DESC NULLS LAST, a."distanceKm" ASC NULLS LAST
-            LIMIT 10
-            """,
-            (f"%{habitation_name}%", f"%{habitation_name}%", f"%{habitation_name}%"),
-        )
-        rows = cur.fetchall()
-        if not rows:
+        matched_zones = [z for z in _load_zones() if _matches(z, habitation_name)][:5]
+        if not matched_zones:
             return f"No monitored zone found matching '{habitation_name}' in the live Zone table."
 
-        lines = []
-        seen_zones = set()
-        for row in rows:
-            (
-                z_name, z_id, color, total_evac, timeline, shortfall,
-                accommodated, notes, site_name, site_district,
-                alloc_pop, dist_km, route_status, transit_hrs,
-            ) = row
-            if z_id not in seen_zones:
-                seen_zones.add(z_id)
-                if total_evac is None:
-                    lines.append(
-                        f"• {z_name} [{z_id}] ({(color or 'UNKNOWN').upper()}) — "
-                        "no relocation plan assigned yet."
-                    )
-                    continue
-                acc_str = "fully accommodated" if accommodated else f"shortfall: {shortfall or 0:,}"
+        plans = sb_get("RelocationPlan", {"select": "*"})
+        plans_by_zone = {p["zoneId"]: p for p in plans if "zoneId" in p}
+        allocs = sb_get("RelocationAllocation", {"select": "*"})
+        sites = sb_get("RelocationSite", {"select": "id,name,district"})
+        sites_by_id = {s["id"]: s for s in sites if "id" in s}
+
+        lines: list[str] = []
+        for z in matched_zones:
+            z_id = z.get("zoneId")
+            color = str(z.get("zoneColor") or "UNKNOWN").upper()
+            plan = plans_by_zone.get(z_id)
+            if not plan:
                 lines.append(
-                    f"• {z_name} [{z_id}] ({(color or 'UNKNOWN').upper()}) — "
-                    f"{total_evac:,} evacuees, timeline: {timeline or 'N/A'} ({acc_str})"
+                    f"• {z.get('name')} [{z_id}] ({color}) — no relocation plan assigned yet."
                 )
-                if notes:
-                    lines.append(f"  Notes: {notes}")
-            if site_name:
-                transit_str = f", ~{transit_hrs:.1f} hrs" if transit_hrs is not None else ""
+                continue
+            acc_str = "fully accommodated" if plan.get("isFullyAccommodated") else f"shortfall: {(plan.get('shortfall') or 0):,}"
+            lines.append(
+                f"• {z.get('name')} [{z_id}] ({color}) — "
+                f"{(plan.get('totalEvacuees') or 0):,} evacuees, timeline: {plan.get('timeline') or 'N/A'} ({acc_str})"
+            )
+            if plan.get("notes"):
+                lines.append(f"  Notes: {plan['notes']}")
+            plan_allocs = [a for a in allocs if a.get("planId") == plan.get("id")]
+            for a in sorted(plan_allocs, key=lambda x: float(x.get("distanceKm") or 0)):
+                site = sites_by_id.get(a.get("siteId"), {})
+                hrs = a.get("estimatedTransitHours")
+                transit_str = f", ~{hrs:.1f} hrs" if hrs is not None else ""
                 lines.append(
-                    f"  → Site: {site_name} ({site_district or '?'}) | "
-                    f"allocated: {(alloc_pop or 0):,} | distance: {dist_km or 0:.1f} km{transit_str} | "
-                    f"route: {route_status or 'CLEAR'}"
+                    f"  → Site: {site.get('name', 'Unknown')} ({site.get('district') or '?'}) | "
+                    f"allocated: {(a.get('allocatedPopulation') or 0):,} | "
+                    f"distance: {(a.get('distanceKm') or 0):.1f} km{transit_str} | "
+                    f"route: {a.get('routeStatus') or 'CLEAR'}"
                 )
         return "\n".join(lines)
     except Exception as exc:
         return f"Relocation lookup error for '{habitation_name}': {exc}"
-    finally:
-        if conn:
-            conn.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -300,37 +239,25 @@ def get_all_active_regions() -> str:
     """List all active monitored states, districts, and zones from the live
     Zone table with current counts of Red/Yellow/Green zones.
     Use for 'which regions are covered?' or 'what areas does this system monitor?'"""
-    conn = None
     try:
-        conn = get_pg_connection()
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT z."state",
-                   COUNT(*) AS total,
-                   COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'RED' OR z."isRedZone" = TRUE) AS red_count,
-                   COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'YELLOW') AS yellow_count,
-                   COUNT(*) FILTER (WHERE UPPER(z."zoneColor"::text) = 'GREEN' OR z."zoneColor" IS NULL) AS green_count,
-                   STRING_AGG(z."name", ', ' ORDER BY z."name") AS zone_names
-            FROM "Zone" z
-            GROUP BY z."state"
-            ORDER BY z."state";
-            """
-        )
-        rows = cur.fetchall()
+        rows = _load_zones()
         if not rows:
             return "No zones found in the live Zone table."
+        by_state: dict[str, list[dict[str, Any]]] = {}
+        for z in rows:
+            state = str(z.get("state") or "Unknown")
+            by_state.setdefault(state, []).append(z)
         lines = ["Active monitored areas in the live Zone table:"]
-        for state, total, red, yellow, green, zone_names in rows:
-            lines.append(
-                f"• {state} ({total} zones — 🔴 {red}, 🟡 {yellow}, 🟢 {green}): {zone_names}"
-            )
+        for state in sorted(by_state):
+            zs = by_state[state]
+            red = sum(1 for z in zs if _is_red(z))
+            yellow = sum(1 for z in zs if not _is_red(z) and str(z.get("zoneColor") or "").upper() == "YELLOW")
+            green = len(zs) - red - yellow
+            names = ", ".join(sorted(str(z.get("name") or "") for z in zs))
+            lines.append(f"• {state} ({len(zs)} zones — 🔴 {red}, 🟡 {yellow}, 🟢 {green}): {names}")
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error: {exc}"
-    finally:
-        if conn:
-            conn.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -342,59 +269,37 @@ def get_hazard_by_coordinates(lat: float, lng: float) -> str:
     user's GPS coordinates (latitude, longitude). Uses Haversine distance in km.
     Use this whenever user location coordinates are provided and the user asks
     about 'my area', 'near me', 'here', or local hazard risk."""
-    conn = None
     try:
-        conn = get_pg_connection()
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT z."zoneId", z."name", z."district", z."state",
-                   z."zoneColor"::text, z."isRedZone", z."worstHazard"::text,
-                   z."worstScore", z."priority"::text,
-                   z."floodScore", z."landslideScore", z."erosionScore",
-                   z."cloudburstScore", z."population", z."lastAssessedAt",
-                   ROUND((
-                     6371.0 * ACOS(
-                       LEAST(1.0, GREATEST(-1.0,
-                         COS(RADIANS(%s)) * COS(RADIANS(z."lat"))
-                         * COS(RADIANS(z."lng") - RADIANS(%s))
-                         + SIN(RADIANS(%s)) * SIN(RADIANS(z."lat"))
-                       ))
-                     )
-                   )::numeric, 1) AS dist_km
-            FROM "Zone" z
-            WHERE z."lat" IS NOT NULL AND z."lng" IS NOT NULL
-            ORDER BY dist_km ASC
-            LIMIT 3
-            """,
-            (lat, lng, lat),
-        )
-        rows = cur.fetchall()
-        if not rows:
+        zones = _load_zones()
+        with_dist: list[tuple[float, dict[str, Any]]] = []
+        for z in zones:
+            z_lat, z_lng = z.get("lat"), z.get("lng")
+            if z_lat is None or z_lng is None:
+                continue
+            d = _haversine_km(lat, lng, float(z_lat), float(z_lng))
+            with_dist.append((d, z))
+        with_dist.sort(key=lambda item: item[0])
+        nearest = with_dist[:3]
+        if not nearest:
             return "No monitored zones with coordinates found in the live Zone table."
 
         lines = [f"Nearest monitored zones to coordinates ({lat:.4f}, {lng:.4f}):"]
-        for row in rows:
-            (
-                zone_id, name, district, state, color, is_red, worst_hazard,
-                worst_score, priority, flood, landslide, erosion, cloudburst,
-                population, last_assessed, dist_km,
-            ) = row
+        for dist_km, z in nearest:
+            color = str(z.get("zoneColor") or "UNKNOWN").upper()
             lines.append(
-                f"\n• {name} [{zone_id}] — {district}, {state} (~{dist_km} km away)"
-                f"\n  Zone: {(color or 'UNKNOWN').upper()}{' (RED ZONE)' if is_red else ''}"
-                f"  |  Priority: {priority or 'NONE'}"
-                f"\n  Worst hazard: {worst_hazard or 'N/A'} ({worst_score or 0:.2f})"
-                f"\n  Scores — Flood: {flood or 0:.2f}, Landslide: {landslide or 0:.2f}, "
-                f"Erosion: {erosion or 0:.2f}, Cloudburst: {cloudburst or 0:.2f}"
-                f"\n  Population: {(population or 0):,}  |  Last assessed: {_fmt_ts(last_assessed)}"
+                f"\n• {z.get('name')} [{z.get('zoneId')}] — {z.get('district')}, {z.get('state')} (~{dist_km:.1f} km away)"
+                f"\n  Zone: {color}{' (RED ZONE)' if z.get('isRedZone') else ''}"
+                f"  |  Priority: {z.get('priority') or 'NONE'}"
+                f"\n  Worst hazard: {z.get('worstHazard') or 'N/A'} ({(z.get('worstScore') or 0):.2f})"
+                f"\n  Scores — Flood: {(z.get('floodScore') or 0):.2f}, "
+                f"Landslide: {(z.get('landslideScore') or 0):.2f}, "
+                f"Erosion: {(z.get('erosionScore') or 0):.2f}, "
+                f"Cloudburst: {(z.get('cloudburstScore') or 0):.2f}"
+                f"\n  Population: {(z.get('population') or 0):,}  |  Last assessed: {_fmt_ts(z.get('lastAssessedAt'))}"
             )
         return "\n".join(lines)
     except Exception as exc:
         return f"Database error while checking location ({lat}, {lng}): {exc}"
-    finally:
-        if conn:
-            conn.close()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -406,3 +311,4 @@ AVAILABLE_TOOLS = [
     get_all_active_regions,
     get_hazard_by_coordinates,
 ]
+
