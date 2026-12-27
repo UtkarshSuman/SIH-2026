@@ -70,12 +70,26 @@ export function ChatWidget() {
     setTimeout(() => setCopiedId(null), 2000);
   }
 
+  function isLocationSensitiveQuery(query: string): boolean {
+    const q = query.toLowerCase();
+    return /\b(my location|my area|current location|near me|around me|nearby|nearest zone|closest zone|where i am|at my place|right here|safe here|hazard(?:s)? here|risk(?:s)? here|location hazard)\b/.test(
+      q
+    );
+  }
+
   function dispatchQuestion(query: string) {
     const trimmed = query.trim();
     if (!trimmed || isStreaming) return;
 
-    // On the first question, ask permission to check hazards near the user's location
-    if (messages.length === 0 && !locationAsked && !userLocation && typeof navigator !== "undefined" && navigator.geolocation) {
+    const canGeolocate =
+      typeof navigator !== "undefined" && Boolean(navigator.geolocation);
+
+    // Ask for location on the first question OR again whenever the user asks about their location
+    if (
+      canGeolocate &&
+      !userLocation &&
+      ((messages.length === 0 && !locationAsked) || isLocationSensitiveQuery(trimmed))
+    ) {
       setPendingQuery(trimmed);
       setLocationNote(null);
       return;
