@@ -73,11 +73,11 @@ class Settings(BaseSettings):
             return self.gemini_api_key.strip()
         return _fallback_env_value("GEMINI_API_KEY")
 
-    # ── Embeddings — local HuggingFace (no cost, no rate limit) ──────────────
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    # ── Embeddings — lightweight Gemini REST API (no local PyTorch) ──────────
+    embedding_model: str = "text-embedding-004"
 
-    # ── Vector Store — local ChromaDB or Supabase pgvector ───────────────────
-    vector_store_type: str = "chromadb"   # "chromadb" | "supabase" | "pgvector"
+    # ── Vector Store — Supabase pgvector (default) or local ChromaDB ─────────
+    vector_store_type: str = "supabase"   # "supabase" | "pgvector" | "chromadb"
     chroma_path: str = "./chroma_db"
     chroma_collection: str = "rescue_arc_docs"
 
