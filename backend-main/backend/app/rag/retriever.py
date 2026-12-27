@@ -27,7 +27,7 @@ def _make_splitter() -> RecursiveCharacterTextSplitter:
 
 def ingest_text(text: str, metadata: dict) -> int:
     """
-    Split `text` into overlapping chunks, embed each, and store in ChromaDB.
+    Split `text` into overlapping chunks, embed each, and store in the vector store.
     Returns the number of chunks created.
     """
     splitter = _make_splitter()
@@ -35,7 +35,8 @@ def ingest_text(text: str, metadata: dict) -> int:
     if not chunks:
         return 0
     store = get_vector_store()
-    store.add_texts(texts=chunks, metadatas=[metadata] * len(chunks))
+    metadatas = [dict(metadata) for _ in chunks]
+    store.add_texts(texts=chunks, metadatas=metadatas)
     return len(chunks)
 
 
@@ -54,8 +55,9 @@ def ingest_file(file_bytes: bytes, filename: str, metadata: dict) -> int:
         raise ValueError(
             f"Unsupported file type: {filename}. Supported: .pdf, .txt, .md"
         )
-    metadata["filename"] = filename
-    return ingest_text(text, metadata)
+    meta = dict(metadata)
+    meta["filename"] = filename
+    return ingest_text(text, meta)
 
 
 def _extract_pdf(file_bytes: bytes) -> str:
@@ -74,8 +76,14 @@ def _extract_pdf(file_bytes: bytes) -> str:
 
 
 def get_retriever():
-    """Return a LangChain retriever over the ChromaDB collection."""
+    """Return a LangChain retriever over the configured vector store."""
     return get_vector_store().as_retriever(
         search_type="similarity",
         search_kwargs={"k": settings.rag_top_k},
     )
+
+
+def retrieve_documents(query: str, k: int | None = None) -> list[Document]:
+    """Safely retrieve top-K matching chunks from the active vector store."""
+    store = get_vector_store()
+    return store.similarity_search(query, k=k or settings.rag_top_k)

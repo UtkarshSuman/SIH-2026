@@ -5,10 +5,18 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 
+class ChatMessageItem(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, description="The user's question")
     session_id: Optional[str] = Field(
         None, description="Optional session ID for future multi-turn support"
+    )
+    history: Optional[list[ChatMessageItem]] = Field(
+        default=None, description="Optional recent conversation turns"
     )
 
 

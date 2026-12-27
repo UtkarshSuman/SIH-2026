@@ -2,7 +2,6 @@
  * FEATURE: Admin-only page for managing RAG documents. Already covered
  * by /dashboard/* login protection in middleware.ts - this adds the
  * stricter role check on top, redirecting non-admins.
- * INSTALLATION: none.
  */
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";

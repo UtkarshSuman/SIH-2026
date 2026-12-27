@@ -261,10 +261,19 @@ export function ChatWidget() {
                       <p className="leading-relaxed whitespace-pre-wrap">{m.content}</p>
                     ) : (
                       <div className="space-y-2">
-                        {/* Tool Headers Pill if available */}
-                        {m.toolsUsed && m.toolsUsed.length > 0 && (
+                        {/* Tool, RAG Source & LLM Provider Pills */}
+                        {((m.toolsUsed && m.toolsUsed.length > 0) ||
+                          (m.ragSources && m.ragSources.length > 0) ||
+                          m.llmProvider) && (
                           <div className="flex flex-wrap items-center gap-1 mb-1">
-                            {m.toolsUsed.map((t) => (
+                            {m.llmProvider && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-violet-50 border border-violet-200 px-2 py-0.5 text-[10px] font-mono font-semibold text-violet-800">
+                                <Sparkles className="h-2.5 w-2.5 text-violet-700" />
+                                {m.llmProvider}
+                                {m.llmModel ? ` · ${m.llmModel}` : ""}
+                              </span>
+                            )}
+                            {m.toolsUsed?.map((t) => (
                               <span
                                 key={t}
                                 className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-mono font-bold text-emerald-800"
@@ -273,10 +282,15 @@ export function ChatWidget() {
                                 {t}()
                               </span>
                             ))}
-                            <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
-                              <BookOpen className="h-2.5 w-2.5 text-blue-700" />
-                              RAG Verified
-                            </span>
+                            {m.ragSources?.map((s) => (
+                              <span
+                                key={s}
+                                className="inline-flex items-center gap-1 rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-semibold text-blue-800"
+                              >
+                                <BookOpen className="h-2.5 w-2.5 text-blue-700" />
+                                {s}
+                              </span>
+                            ))}
                           </div>
                         )}
 

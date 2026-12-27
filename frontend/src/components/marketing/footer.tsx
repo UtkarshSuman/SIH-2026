@@ -159,10 +159,10 @@ export default function Footer() {
 
               <li>
                 <Link
-                  href="/dashboard"
+                  href="/relocation"
                   className="font-semibold text-emerald-400 transition-colors hover:text-emerald-300"
                 >
-                  Responder Dashboard →
+                  Responder Map →
                 </Link>
               </li>
             </ul>

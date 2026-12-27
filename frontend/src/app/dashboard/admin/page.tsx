@@ -42,6 +42,36 @@ export default function AdminDashboard() {
           >
             Manage Relocation Sites &amp; Capacities →
           </Link>
+
+          <Link
+            href="/dashboard/admin/rag-documents"
+            className="rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800"
+          >
+            📚 RAG Document Ingestion →
+          </Link>
+        </div>
+      </div>
+
+      {/* RAG Knowledge Base Card */}
+      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-5 text-card-foreground shadow-sm">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+              AI Chatbot &amp; Vector Knowledge Base
+            </span>
+            <h2 className="text-lg font-bold text-foreground">
+              RAG Document Ingestion Service
+            </h2>
+            <p className="mt-1 text-xs text-foreground/60 max-w-xl">
+              Upload PDF, TXT, or Markdown SOPs and hazard manuals or paste text directly to index them for real LLM-powered RAG answers.
+            </p>
+          </div>
+          <Link
+            href="/dashboard/admin/rag-documents"
+            className="shrink-0 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+          >
+            Open Document Ingestion ↗
+          </Link>
         </div>
       </div>
 

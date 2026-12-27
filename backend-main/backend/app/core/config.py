@@ -6,10 +6,35 @@ Every component imports `settings` from here — no scattered os.getenv() calls.
 """
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
+from dotenv import dotenv_values
 
-# Resolve the .env file relative to this package's root (backend2/ directory)
+# Resolve the .env file relative to this package's root (backend-main/ directory)
 _ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 _ENV_LOCAL = Path(__file__).resolve().parents[3] / ".env.local"
+
+
+def _is_placeholder(val: str | None) -> bool:
+    if not val:
+        return True
+    v = val.strip().lower()
+    return (
+        not v
+        or "your-" in v
+        or "placeholder" in v
+        or "fake" in v
+        or v.startswith("example")
+    )
+
+
+def _fallback_env_value(key: str) -> str:
+    """If the active settings value is missing/placeholder, check .env and .env.local."""
+    for path in (_ENV_FILE, _ENV_LOCAL):
+        if path.exists():
+            vals = dotenv_values(path)
+            candidate = vals.get(key)
+            if candidate and not _is_placeholder(candidate):
+                return candidate.strip()
+    return ""
 
 
 class Settings(BaseSettings):
@@ -28,9 +53,25 @@ class Settings(BaseSettings):
         """Returns the first non-empty DB URL available."""
         return self.db_url or self.database_url
 
-    # ── LLM — Gemini (free tier) ──────────────────────────────────────────────
+    # ── LLM — Gemini ──────────────────────────────────────────────────────────
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-1.5-flash"
+    gemini_model: str = "gemini-2.0-flash"
+
+    # ── LLM — Groq (OpenAI-compatible REST API) ───────────────────────────────
+    groq_api_key: str = ""
+    llm_model: str = "llama-3.3-70b-versatile"
+
+    @property
+    def effective_groq_api_key(self) -> str:
+        if not _is_placeholder(self.groq_api_key):
+            return self.groq_api_key.strip()
+        return _fallback_env_value("GROQ_API_KEY")
+
+    @property
+    def effective_gemini_api_key(self) -> str:
+        if not _is_placeholder(self.gemini_api_key):
+            return self.gemini_api_key.strip()
+        return _fallback_env_value("GEMINI_API_KEY")
 
     # ── Embeddings — local HuggingFace (no cost, no rate limit) ──────────────
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -47,10 +88,6 @@ class Settings(BaseSettings):
 
     # ── Internal auth ─────────────────────────────────────────────────────────
     internal_api_key: str = "dev-key"
-
-    # ── Legacy Groq (kept for backward compat, not used by new chain) ─────────
-    groq_api_key: str = ""
-    llm_model: str = "llama-3.3-70b-versatile"
 
 
 settings = Settings()

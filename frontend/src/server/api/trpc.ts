@@ -4,7 +4,7 @@
  *   - publicProcedure: no auth required
  *   - protectedProcedure: requires a logged-in session
  *   - adminProcedure: requires ADMIN or SUPER_ADMIN role
- * New feature routers (Phase 3's ML predictions, Phase 4's chat history,
+ * New feature routers ( ML predictions,chat history,
  * etc.) import one of these three instead of writing their own auth checks.
  * INSTALLATION: npm install @trpc/server zod superjson
  *   (already added to frontend/package.json above)

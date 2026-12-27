@@ -12,6 +12,8 @@ export interface ChatMessage {
   timestamp: string;
   toolsUsed?: string[];
   ragSources?: string[];
+  llmProvider?: string;
+  llmModel?: string;
   error?: boolean;
 }
 
@@ -19,6 +21,8 @@ export function useChatStream() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = messages;
 
   const clearMessages = useCallback(() => {
     if (abortControllerRef.current) {
@@ -40,6 +44,11 @@ export function useChatStream() {
   const sendMessage = useCallback(async (content: string) => {
     const trimmed = content.trim();
     if (!trimmed) return;
+
+    const history = messagesRef.current
+      .filter((m) => !m.error && m.content.trim().length > 0)
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content }));
 
     const userMessageId = crypto.randomUUID();
     const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -63,7 +72,7 @@ export function useChatStream() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: trimmed }),
+        body: JSON.stringify({ message: trimmed, history }),
         signal: controller.signal,
       });
 
@@ -83,16 +92,20 @@ export function useChatStream() {
         return;
       }
 
-      // Read tools & RAG sources from headers
+      // Read tools, RAG sources, and LLM metadata from headers
       const toolsHeader = res.headers.get("X-Tools-Executed");
       const ragHeader = res.headers.get("X-Rag-Sources");
+      const llmProvider = res.headers.get("X-LLM-Provider") || undefined;
+      const llmModel = res.headers.get("X-LLM-Model") || undefined;
       const toolsUsed = toolsHeader ? toolsHeader.split(",").filter(Boolean) : undefined;
       const ragSources = ragHeader ? ragHeader.split(",").filter(Boolean) : undefined;
 
-      if (toolsUsed || ragSources) {
+      if (toolsUsed || ragSources || llmProvider || llmModel) {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId ? { ...m, toolsUsed, ragSources } : m
+            m.id === assistantId
+              ? { ...m, toolsUsed, ragSources, llmProvider, llmModel }
+              : m
           )
         );
       }

@@ -1,41 +1,134 @@
 /**
- * FEATURE: Proxies RAG chat, document listing, and document ingestion
- * to the backend service.
+ * Server-side client for the FastAPI RAG & real LLM service.
+ * Never imported in client components — keeps ML_SERVICE_API_KEY server-only.
  */
 import { env } from "@/lib/env";
 
-const BASE_URL = env.ML_SERVICE_URL ?? "http://localhost:8000";
-const API_KEY = env.ML_SERVICE_API_KEY ?? "";
-
-export async function streamRagChat(message: string): Promise<Response> {
-  const res = await fetch(`${BASE_URL}/api/v1/rag/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
-    body: JSON.stringify({ message }),
-    cache: "no-store",
-  });
-  if (!res.ok || !res.body) throw new Error(`RAG service error: ${res.status}`);
-  return res;
+function getBaseUrl(): string {
+  const url = env.ML_SERVICE_URL ?? env.BACKEND2_URL ?? "http://localhost:8000";
+  return url.replace(/\/+$/, "");
 }
 
-export async function listRagDocuments(): Promise<any> {
-  const res = await fetch(`${BASE_URL}/api/v1/rag/documents`, {
-    headers: { "X-API-Key": API_KEY },
+function getApiKey(): string {
+  return env.ML_SERVICE_API_KEY ?? "";
+}
+
+export interface ChatHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function streamRagChat(
+  message: string,
+  history: ChatHistoryTurn[] = []
+): Promise<Response> {
+  const baseUrl = getBaseUrl();
+  const res = await fetch(`${baseUrl}/api/v1/rag/chat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-API-Key": getApiKey(),
+    },
+    body: JSON.stringify({ message, history }),
     cache: "no-store",
   });
   if (!res.ok) {
-    return { success: true, documents: [] };
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `RAG backend returned ${res.status}: ${errText || res.statusText}`
+    );
+  }
+  if (!res.body) {
+    throw new Error("RAG backend returned an empty stream body.");
+  }
+  return res;
+}
+
+export async function getRagStatus(): Promise<any> {
+  const res = await fetch(`${getBaseUrl()}/api/v1/rag/status`, {
+    headers: { "X-API-Key": getApiKey() },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `RAG status check failed (${res.status}): ${errText || res.statusText}`
+    );
   }
   return res.json();
 }
 
-export async function ingestDocument(body: any): Promise<any> {
-  const res = await fetch(`${BASE_URL}/api/v1/rag/ingest`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-API-Key": API_KEY },
-    body: JSON.stringify(body),
+export async function listRagDocuments(): Promise<any> {
+  const res = await fetch(`${getBaseUrl()}/api/v1/rag/documents`, {
+    headers: { "X-API-Key": getApiKey() },
     cache: "no-store",
   });
-  if (!res.ok) throw new Error(`Ingest failed: ${res.status}`);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Failed to list documents (${res.status}): ${errText || res.statusText}`
+    );
+  }
+  return res.json();
+}
+
+export async function ingestDocument(body: {
+  title: string;
+  sourceType?: string;
+  content: string;
+}): Promise<any> {
+  const res = await fetch(`${getBaseUrl()}/api/v1/rag/ingest`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-API-Key": getApiKey(),
+    },
+    body: JSON.stringify({
+      title: body.title,
+      sourceType: body.sourceType ?? "text",
+      content: body.content,
+    }),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Ingest failed (${res.status}): ${errText || res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function ingestDocumentFile(formData: FormData): Promise<any> {
+  const res = await fetch(`${getBaseUrl()}/api/v1/rag/ingest-file`, {
+    method: "POST",
+    headers: {
+      "X-API-Key": getApiKey(),
+    },
+    body: formData,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `File ingest failed (${res.status}): ${errText || res.statusText}`
+    );
+  }
+  return res.json();
+}
+
+export async function deleteRagDocument(docId: string): Promise<any> {
+  const res = await fetch(
+    `${getBaseUrl()}/api/v1/rag/documents/${encodeURIComponent(docId)}`,
+    {
+      method: "DELETE",
+      headers: { "X-API-Key": getApiKey() },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Delete failed (${res.status}): ${errText || res.statusText}`
+    );
+  }
   return res.json();
 }

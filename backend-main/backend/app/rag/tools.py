@@ -55,10 +55,11 @@ def get_zone_status(zone_name: str) -> str:
         lines = [f"Hazard status for places matching '{zone_name}':"]
         for row in rows:
             name, zone_class, prob, evacuees, timeline, slope, rain, dist, region, dest = row
+            prob_line = f"\n  Hazard probability: {prob:.2f}" if prob is not None else ""
             lines.append(
                 f"\n• {name} ({region or 'unknown region'})"
                 f"\n  Zone: {(zone_class or 'unclassified').upper()}"
-                f"\n  Hazard probability: {prob:.2f}" if prob else f"\n  Zone: {(zone_class or 'unclassified').upper()}"
+                f"{prob_line}"
             )
             if evacuees:
                 lines.append(f"  Evacuees: {evacuees:,}  |  Timeline: {timeline or 'N/A'}")

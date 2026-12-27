@@ -163,6 +163,34 @@ class SupabaseVectorStore:
         finally:
             conn.close()
 
+    def delete_document(self, doc_id: str, title: str | None = None) -> int:
+        """Delete chunks matching doc_id (or title fallback) from Supabase."""
+        self._ensure_table()
+        from app.rag.db import get_pg_connection
+
+        conn = get_pg_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM rag_documents WHERE metadata->>'doc_id' = %s;",
+                    (doc_id,),
+                )
+                deleted = cur.rowcount
+                if deleted == 0 and title:
+                    cur.execute(
+                        "DELETE FROM rag_documents WHERE metadata->>'title' = %s;",
+                        (title,),
+                    )
+                    deleted = cur.rowcount
+            conn.commit()
+            return deleted
+        except Exception as exc:
+            conn.rollback()
+            logger.error(f"Error deleting document from Supabase: {exc}")
+            return 0
+        finally:
+            conn.close()
+
     def as_retriever(self, search_type: str = "similarity", search_kwargs: dict | None = None) -> SupabaseRetriever:
         kwargs = search_kwargs or {}
         k = kwargs.get("k", settings.rag_top_k)
@@ -197,6 +225,27 @@ def get_vector_store():
             persist_directory=settings.chroma_path,
         )
     return _chroma_store
+
+
+def delete_document_chunks(doc_id: str, title: str | None = None) -> int:
+    """Remove all vector chunks belonging to a document from the active store."""
+    store = get_vector_store()
+    if isinstance(store, SupabaseVectorStore):
+        return store.delete_document(doc_id, title=title)
+
+    # ChromaDB deletion via metadata filter
+    try:
+        existing = store.get(where={"doc_id": doc_id})
+        ids = existing.get("ids") or []
+        if not ids and title:
+            existing = store.get(where={"title": title})
+            ids = existing.get("ids") or []
+        if ids:
+            store.delete(ids=ids)
+        return len(ids)
+    except Exception as exc:
+        logger.error(f"Error deleting document chunks from ChromaDB: {exc}")
+        return 0
 
 
 def reset_store() -> None:

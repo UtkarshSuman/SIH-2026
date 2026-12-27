@@ -2,21 +2,25 @@
 app/api/routes/rag.py — FastAPI routes for the RAG chatbot system.
 
 Endpoints:
-  POST /api/v1/rag/chat         — SSE streaming answer (retrieve + tool call)
-  POST /api/v1/rag/ingest       — Ingest text document into ChromaDB
-  POST /api/v1/rag/ingest-file  — Ingest PDF / .txt / .md file upload
-  GET  /api/v1/rag/documents    — List all ingested documents
-  GET  /api/v1/rag/db-context   — Live DB dump for a region (debug/inspection)
+  POST   /api/v1/rag/chat                — SSE streaming answer (retrieve + tool call + real LLM)
+  POST   /api/v1/rag/ingest              — Ingest text document into vector store
+  POST   /api/v1/rag/ingest-file         — Ingest PDF / .txt / .md file upload
+  GET    /api/v1/rag/documents           — List all ingested documents
+  DELETE /api/v1/rag/documents/{doc_id}  — Delete a document and its vector chunks
+  GET    /api/v1/rag/status              — RAG system status (provider, vector store, doc count)
+  GET    /api/v1/rag/db-context          — Live DB dump for a region (debug/inspection)
 
 All routes require the X-API-Key header (set INTERNAL_API_KEY in .env).
 Heavy ML/vector dependencies are imported lazily inside handlers to ensure instant server startup on Render.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, UploadFile, File, Query
+import uuid
+from fastapi import APIRouter, Depends, UploadFile, File, Query, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import verify_api_key
+from app.core.config import settings
 from app.rag.models import RagDocumentLog, SessionLocal, ensure_table
 from app.schemas.rag import (
     ChatRequest,
@@ -31,25 +35,70 @@ router = APIRouter(dependencies=[Depends(verify_api_key)])
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# GET /rag/status — health & configuration info (no secrets exposed)
+# ──────────────────────────────────────────────────────────────────────────────
+@router.get("/rag/status")
+async def rag_status():
+    doc_count = 0
+    if SessionLocal is not None:
+        db = None
+        try:
+            db = SessionLocal()
+            doc_count = db.query(RagDocumentLog).count()
+        except Exception:
+            doc_count = 0
+        finally:
+            if db:
+                db.close()
+
+    return {
+        "ok": True,
+        "vectorStore": settings.vector_store_type,
+        "embeddingModel": settings.embedding_model,
+        "documentsCount": doc_count,
+        "providers": {
+            "groq": bool(settings.effective_groq_api_key and settings.effective_groq_api_key.startswith("gsk_")),
+            "gemini": bool(settings.effective_gemini_api_key),
+        },
+        "models": {
+            "groq": settings.llm_model,
+            "gemini": settings.gemini_model,
+        },
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # POST /rag/chat — SSE streaming
 # ──────────────────────────────────────────────────────────────────────────────
 @router.post("/rag/chat")
 async def rag_chat(req: ChatRequest):
     """
-    Stream a RAG-powered answer.
+    Stream a real LLM-generated RAG-powered answer with tool calling.
 
-    The response is Server-Sent Events (text/event-stream).
-    Each chunk is a raw string token from Gemini.
-    Frontend should consume with EventSource or fetch + ReadableStream.
+    Response headers expose:
+      - X-Tools-Executed: comma-separated tool names invoked
+      - X-Rag-Sources: comma-separated document titles retrieved
+      - X-LLM-Provider: groq | gemini
+      - X-LLM-Model: model name used
     """
-    from app.rag.chain import stream_rag_answer
+    from app.rag.chain import prepare_rag_stream
+
+    history = [m.model_dump() for m in req.history] if req.history else []
+    token_stream, meta = await prepare_rag_stream(req.message, history=history)
+
+    headers = {
+        "Cache-Control": "no-cache, no-transform",
+        "X-Tools-Executed": ",".join(meta.tools_executed),
+        "X-Rag-Sources": ",".join(meta.rag_sources),
+        "X-LLM-Provider": meta.provider,
+        "X-LLM-Model": meta.model,
+    }
 
     async def _event_stream():
-        async for token in stream_rag_answer(req.message):
-            # SSE format: "data: <token>\n\n"
+        async for token in token_stream:
             yield token
 
-    return StreamingResponse(_event_stream(), media_type="text/event-stream")
+    return StreamingResponse(_event_stream(), media_type="text/event-stream", headers=headers)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -57,18 +106,19 @@ async def rag_chat(req: ChatRequest):
 # ──────────────────────────────────────────────────────────────────────────────
 @router.post("/rag/ingest", response_model=IngestResponse)
 async def rag_ingest(req: IngestRequest):
-    """Ingest a pasted text document into the ChromaDB vector store."""
+    """Ingest a pasted text document into the vector store."""
     from app.rag.retriever import ingest_text
 
     if not req.content.strip():
         return IngestResponse(success=False, chunksCreated=0, title=req.title, error="content is empty")
 
+    doc_id = str(uuid.uuid4())
     chunk_count = ingest_text(
         req.content,
-        metadata={"title": req.title, "sourceType": req.sourceType},
+        metadata={"doc_id": doc_id, "title": req.title, "sourceType": req.sourceType},
     )
 
-    _log_document(title=req.title, source_type=req.sourceType, chunk_count=chunk_count)
+    _log_document(doc_id=doc_id, title=req.title, source_type=req.sourceType, chunk_count=chunk_count)
     return IngestResponse(success=True, chunksCreated=chunk_count, title=req.title)
 
 
@@ -78,24 +128,25 @@ async def rag_ingest(req: IngestRequest):
 @router.post("/rag/ingest-file", response_model=IngestResponse)
 async def rag_ingest_file(file: UploadFile = File(...)):
     """
-    Upload a PDF, .txt, or .md file and ingest its text into ChromaDB.
+    Upload a PDF, .txt, or .md file and ingest its text into the vector store.
     """
     from app.rag.retriever import ingest_file
 
     file_bytes = await file.read()
     filename = file.filename or "upload"
     title = filename.rsplit(".", 1)[0]  # strip extension for display
+    doc_id = str(uuid.uuid4())
 
     try:
         chunk_count = ingest_file(
             file_bytes,
             filename=filename,
-            metadata={"title": title, "sourceType": "file", "filename": filename},
+            metadata={"doc_id": doc_id, "title": title, "sourceType": "file", "filename": filename},
         )
     except ValueError as exc:
         return IngestResponse(success=False, chunksCreated=0, title=title, error=str(exc))
 
-    _log_document(title=title, source_type="file", chunk_count=chunk_count)
+    _log_document(doc_id=doc_id, title=title, source_type="file", chunk_count=chunk_count)
     return IngestResponse(success=True, chunksCreated=chunk_count, title=title)
 
 
@@ -108,6 +159,7 @@ async def list_rag_documents():
     if SessionLocal is None:
         return DocumentListResponse(documents=[], total=0)
 
+    db = None
     try:
         db = SessionLocal()
         docs = (
@@ -129,8 +181,41 @@ async def list_rag_documents():
     except Exception:
         return DocumentListResponse(documents=[], total=0)
     finally:
-        if 'db' in locals() and db:
+        if db:
             db.close()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# DELETE /rag/documents/{doc_id} — admin: delete doc & vectors
+# ──────────────────────────────────────────────────────────────────────────────
+@router.delete("/rag/documents/{doc_id}")
+async def delete_rag_document(doc_id: str):
+    """Delete a document log record and its chunks from the vector store."""
+    from app.rag.vector_store import delete_document_chunks
+
+    title = None
+    if SessionLocal is not None:
+        db = None
+        try:
+            db = SessionLocal()
+            doc = db.query(RagDocumentLog).filter(RagDocumentLog.id == doc_id).first()
+            if not doc:
+                raise HTTPException(status_code=404, detail="Document not found")
+            title = doc.title
+            db.delete(doc)
+            db.commit()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if db:
+                db.rollback()
+            raise HTTPException(status_code=500, detail=str(exc))
+        finally:
+            if db:
+                db.close()
+
+    chunks_deleted = delete_document_chunks(doc_id, title=title)
+    return {"success": True, "id": doc_id, "chunksDeleted": chunks_deleted}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -230,14 +315,14 @@ async def rag_db_context(region: str = Query(default="", description="Region slu
 # ──────────────────────────────────────────────────────────────────────────────
 # Private helpers
 # ──────────────────────────────────────────────────────────────────────────────
-def _log_document(title: str, source_type: str, chunk_count: int) -> None:
+def _log_document(doc_id: str, title: str, source_type: str, chunk_count: int) -> None:
     """Write an ingestion log entry to rag_document_log (best-effort)."""
     if SessionLocal is None:
         return
     ensure_table()
     db = SessionLocal()
     try:
-        db.add(RagDocumentLog(title=title, source_type=source_type, chunk_count=chunk_count))
+        db.add(RagDocumentLog(id=doc_id, title=title, source_type=source_type, chunk_count=chunk_count))
         db.commit()
     except Exception:
         db.rollback()

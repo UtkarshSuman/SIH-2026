@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import type { RelocationZonePlan } from "@/hooks/use-relocation-plan";
 import type { RelocationSiteData } from "@/lib/data-service";
 import Navbar from "@/components/marketing/navbar";
+import Footer from "@/components/marketing/footer";
 import { OfflineFallbackBanner } from "@/components/ui/offline-fallback-banner";
 import { PipelineTriggerButton } from "@/components/common/pipeline-trigger-button";
 
@@ -893,6 +894,7 @@ function RelocationContent() {
         </section>
       </div>
       </main>
+      <Footer />
     </div>
   );
 }

@@ -1,6 +1,5 @@
 /**
- * FEATURE: Streaming chat endpoint - requires login (per your Phase 1
- * requirement: chatbot access needs auth), then pipes the FastAPI
+ * FEATURE: Streaming chat endpoint - requires login, then pipes the FastAPI
  * service's streamed response straight through to the browser.
  */
 import { NextRequest } from "next/server";
