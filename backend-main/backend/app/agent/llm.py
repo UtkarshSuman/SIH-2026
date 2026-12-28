@@ -61,25 +61,35 @@ async def _call_groq(
     tools: list[dict[str, Any]],
 ) -> LLMResponse:
     api_key = settings.effective_groq_api_key
-    model = settings.llm_model
-    payload: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.2,
-    }
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
+    models_to_try = [settings.llm_model]
+    if "openai/gpt-oss-20b" not in models_to_try:
+        models_to_try.append("openai/gpt-oss-20b")
 
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    last_err = ""
     async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-        resp = await client.post(GROQ_API_URL, headers=headers, json=payload)
-        if resp.status_code != 200:
-            raise RuntimeError(f"Groq API error {resp.status_code}: {resp.text[:350]}")
-        data = resp.json()
+        for model in models_to_try:
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.2,
+            }
+            if tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = "auto"
+            resp = await client.post(GROQ_API_URL, headers=headers, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                break
+            last_err = f"Groq API error {resp.status_code}: {resp.text[:350]}"
+            if resp.status_code != 429:
+                raise RuntimeError(last_err)
+            logger.warning("Groq model '%s' hit 429 rate limit, trying fallback...", model)
+        else:
+            raise RuntimeError(last_err)
 
     msg = (data.get("choices") or [{}])[0].get("message") or {}
     raw_calls = msg.get("tool_calls") or []
