@@ -36,8 +36,26 @@ export interface ChatMessage {
   llmProvider?: string;
   llmModel?: string;
   intent?: string;
+  totalLatencyMs?: number;
+  stepCount?: number;
   traceSteps?: AgentTraceStep[];
   error?: boolean;
+}
+
+const SESSION_STORAGE_KEY = "rescue_arc_chat_session_id";
+
+function getOrCreateSessionId(): string {
+  if (typeof window === "undefined") return "anonymous";
+  try {
+    let existing = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!existing) {
+      existing = `sess_${crypto.randomUUID()}`;
+      window.localStorage.setItem(SESSION_STORAGE_KEY, existing);
+    }
+    return existing;
+  } catch {
+    return `sess_${crypto.randomUUID()}`;
+  }
 }
 
 export function useChatStream() {
@@ -92,7 +110,12 @@ export function useChatStream() {
     abortControllerRef.current = controller;
 
     try {
-      const payload: Record<string, unknown> = { message: trimmed, history };
+      const sessionId = getOrCreateSessionId();
+      const payload: Record<string, unknown> = {
+        message: trimmed,
+        history,
+        session_id: sessionId,
+      };
       if (location) {
         payload.location = location;
       }
@@ -175,6 +198,10 @@ export function useChatStream() {
                       llmProvider: evt.provider || m.llmProvider,
                       llmModel: evt.model || m.llmModel,
                       intent: evt.intent || m.intent,
+                      totalLatencyMs:
+                        typeof evt.latency_ms === "number" ? evt.latency_ms : m.totalLatencyMs,
+                      stepCount:
+                        typeof evt.step_count === "number" ? evt.step_count : m.stepCount,
                       toolsUsed:
                         Array.isArray(evt.tools_executed) && evt.tools_executed.length > 0
                           ? evt.tools_executed

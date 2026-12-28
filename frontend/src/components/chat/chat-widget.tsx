@@ -401,6 +401,7 @@ export function ChatWidget() {
                                   <Activity className="h-3 w-3 text-emerald-700" />
                                   <span>
                                     Agent reasoning trace ({m.traceSteps.length} step{m.traceSteps.length === 1 ? "" : "s"})
+                                    {typeof m.totalLatencyMs === "number" ? ` · ${m.totalLatencyMs}ms` : ""}
                                   </span>
                                   {m.intent && (
                                     <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-mono text-slate-700">

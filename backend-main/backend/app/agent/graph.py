@@ -378,11 +378,15 @@ async def stream_agent_sse(
     question: str,
     history: list[dict[str, str]] | None = None,
     user_location: dict[str, float] | None = None,
+    session_id: str | None = None,
 ) -> AsyncIterator[str]:
     """
-    Stream live LangGraph node updates (`router` -> `agent` -> parallel `tools` -> `finalize`)
-    followed by metadata and answer token chunks as Server-Sent Events.
+    Stream live LangGraph node updates (`router` -> `agent` -> parallel `tools` -> `verify` -> `finalize`)
+    followed by metadata and answer token chunks as Server-Sent Events, and persist
+    session-level observability to Supabase (`public.agent_telemetry`).
     """
+    from app.agent.telemetry import log_agent_trace
+
     initial_state: AgentState = {
         "question": question,
         "history": history or [],
@@ -390,13 +394,17 @@ async def stream_agent_sse(
         "max_steps": DEFAULT_MAX_STEPS,
     }
 
+    started = time.perf_counter()
     provider = ""
     model = ""
     intent = "general"
     rag_sources: list[str] = []
     tools_executed: list[str] = []
+    all_tool_events: list[dict[str, Any]] = []
+    verification_report: dict[str, Any] = {}
     final_answer = ""
     agent_step = 0
+    stream_error: str | None = None
 
     try:
         async for chunk in _AGENT_GRAPH.astream(initial_state, stream_mode="updates"):
@@ -422,6 +430,8 @@ async def stream_agent_sse(
                     agent_step += 1
                     provider = update.get("provider") or provider
                     model = update.get("model") or model
+                    if update.get("errors"):
+                        stream_error = "; ".join(str(e) for e in update["errors"])
                     pending = update.get("pending_tool_calls") or []
                     if pending:
                         names = [tc.get("name") for tc in pending if tc.get("name")]
@@ -450,6 +460,7 @@ async def stream_agent_sse(
 
                 elif node_name == "tools":
                     tool_events = list(update.get("tool_events") or [])
+                    all_tool_events.extend(tool_events)
                     tools_executed = list(update.get("tools_executed") or tools_executed)
                     max_ms = max((int(ev.get("duration_ms") or 0) for ev in tool_events), default=0)
                     label = (
@@ -472,6 +483,7 @@ async def stream_agent_sse(
                 elif node_name == "verify":
                     final_answer = update.get("final_answer") or final_answer
                     report = update.get("verification") or {}
+                    verification_report = report
                     g_pct = round(float(report.get("groundedness_score", 1.0)) * 100)
                     warnings = report.get("warnings") or []
                     label = (
@@ -492,7 +504,30 @@ async def stream_agent_sse(
                     final_answer = update.get("final_answer") or final_answer
     except Exception as exc:
         logger.error("LangGraph SSE stream error: %s", exc)
+        stream_error = str(exc)
         final_answer = f"⚠️ **Agent execution error.** ({exc})"
+
+    total_latency_ms = round((time.perf_counter() - started) * 1000)
+
+    # Best-effort persistent logging (non-blocking thread)
+    try:
+        await asyncio.to_thread(
+            log_agent_trace,
+            session_id=session_id,
+            question=question,
+            intent=intent,
+            provider=provider,
+            model=model,
+            total_latency_ms=total_latency_ms,
+            step_count=agent_step,
+            tools_executed=tools_executed,
+            tool_events=all_tool_events,
+            rag_sources=rag_sources,
+            verification=verification_report,
+            error=stream_error,
+        )
+    except Exception:
+        pass
 
     yield _sse(
         {
@@ -502,6 +537,8 @@ async def stream_agent_sse(
             "intent": intent,
             "tools_executed": tools_executed,
             "rag_sources": rag_sources,
+            "latency_ms": total_latency_ms,
+            "step_count": agent_step,
         }
     )
 

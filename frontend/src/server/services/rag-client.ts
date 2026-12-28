@@ -26,12 +26,16 @@ export interface UserLocation {
 export async function streamRagChat(
   message: string,
   history: ChatHistoryTurn[] = [],
-  userLocation?: UserLocation | null
+  userLocation?: UserLocation | null,
+  sessionId?: string | null
 ): Promise<Response> {
   const baseUrl = getBaseUrl();
   const body: Record<string, unknown> = { message, history };
   if (userLocation) {
     body.user_location = userLocation;
+  }
+  if (sessionId) {
+    body.session_id = sessionId;
   }
   const res = await fetch(`${baseUrl}/api/v1/rag/chat`, {
     method: "POST",
@@ -139,6 +143,58 @@ export async function deleteRagDocument(docId: string): Promise<any> {
     const errText = await res.text().catch(() => "");
     throw new Error(
       `Delete failed (${res.status}): ${errText || res.statusText}`
+    );
+  }
+  return res.json();
+}
+
+export async function getAgentObservability(limit = 200): Promise<any> {
+  const res = await fetch(
+    `${getBaseUrl()}/api/v1/rag/observability?limit=${encodeURIComponent(String(limit))}`,
+    {
+      headers: { "X-API-Key": getApiKey() },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Observability fetch failed (${res.status}): ${errText || res.statusText}`
+    );
+  }
+  return res.json();
+}
+
+export async function getAgentEvals(limit = 20): Promise<any> {
+  const res = await fetch(
+    `${getBaseUrl()}/api/v1/rag/evals?limit=${encodeURIComponent(String(limit))}`,
+    {
+      headers: { "X-API-Key": getApiKey() },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Eval history fetch failed (${res.status}): ${errText || res.statusText}`
+    );
+  }
+  return res.json();
+}
+
+export async function runAgentEval(mode: "offline" | "live" = "offline"): Promise<any> {
+  const res = await fetch(
+    `${getBaseUrl()}/api/v1/rag/evals/run?mode=${encodeURIComponent(mode)}`,
+    {
+      method: "POST",
+      headers: { "X-API-Key": getApiKey() },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Eval run failed (${res.status}): ${errText || res.statusText}`
     );
   }
   return res.json();

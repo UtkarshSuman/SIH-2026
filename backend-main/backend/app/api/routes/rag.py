@@ -85,7 +85,10 @@ async def rag_chat(
 
         return StreamingResponse(
             stream_agent_sse(
-                req.message, history=history, user_location=user_location
+                req.message,
+                history=history,
+                user_location=user_location,
+                session_id=req.session_id,
             ),
             media_type="text/event-stream",
             headers={
@@ -324,6 +327,42 @@ async def rag_db_context(region: str = Query(default="", description="Region slu
     finally:
         if conn:
             conn.close()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /rag/observability — admin: session & request observability from Supabase
+# ──────────────────────────────────────────────────────────────────────────────
+@router.get("/rag/observability")
+async def rag_observability(limit: int = Query(default=200, ge=10, le=1000)):
+    """Return aggregated session-level and request-level agent telemetry."""
+    from app.agent.telemetry import get_observability_summary
+
+    return get_observability_summary(limit=limit)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /rag/evals — admin: historical agent & LLM evaluation runs
+# ──────────────────────────────────────────────────────────────────────────────
+@router.get("/rag/evals")
+async def rag_evals(limit: int = Query(default=20, ge=1, le=100)):
+    """Return historical evaluation runs stored permanently in Supabase."""
+    from app.agent.telemetry import list_eval_runs
+
+    return list_eval_runs(limit=limit)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /rag/evals/run — admin: execute offline/live eval & persist to Supabase
+# ──────────────────────────────────────────────────────────────────────────────
+@router.post("/rag/evals/run")
+async def rag_evals_run(mode: str = Query(default="offline")):
+    """Run the offline or live evaluation suite and save results permanently."""
+    from app.agent.telemetry import run_and_persist_eval
+
+    try:
+        return await run_and_persist_eval(mode=mode)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "mode": mode, "report": None}
 
 
 # ──────────────────────────────────────────────────────────────────────────────

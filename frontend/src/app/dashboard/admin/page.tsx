@@ -49,6 +49,36 @@ export default function AdminDashboard() {
           >
             📚 RAG Document Ingestion →
           </Link>
+
+          <Link
+            href="/dashboard/admin/observability"
+            className="rounded-xl bg-violet-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-violet-800"
+          >
+            📊 Agent Observability &amp; Evals →
+          </Link>
+        </div>
+      </div>
+
+      {/* Agent Observability & Evals Card */}
+      <div className="rounded-2xl border border-violet-200 bg-violet-50/40 p-5 text-card-foreground shadow-sm">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-violet-700">
+              LangGraph Telemetry &amp; Quality Metrics
+            </span>
+            <h2 className="text-lg font-bold text-foreground">
+              AI Agent Observability &amp; Evaluations
+            </h2>
+            <p className="mt-1 text-xs text-foreground/60 max-w-xl">
+              Inspect anonymous session traces, tool latencies, Groq/Gemini usage, guardrail flags, and run offline or live evaluations saved permanently to Supabase.
+            </p>
+          </div>
+          <Link
+            href="/dashboard/admin/observability"
+            className="shrink-0 rounded-xl bg-violet-700 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-800"
+          >
+            Open Observability &amp; Evals ↗
+          </Link>
         </div>
       </div>
 

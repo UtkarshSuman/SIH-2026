@@ -24,10 +24,14 @@ export async function POST(req: NextRequest) {
     let userMessage = "";
     let history: ChatHistoryTurn[] = [];
     let userLocation: UserLocation | null = null;
+    let sessionId: string | null = null;
 
     try {
       const body = await req.json();
       userMessage = typeof body.message === "string" ? body.message.trim() : "";
+      if (typeof body.session_id === "string" && body.session_id.trim().length > 0) {
+        sessionId = body.session_id.trim().slice(0, 128);
+      }
       if (Array.isArray(body.history)) {
         history = body.history
           .filter(
@@ -61,7 +65,7 @@ export async function POST(req: NextRequest) {
       return new Response("Missing message field.", { status: 400 });
     }
 
-    const upstream = await streamRagChat(userMessage, history, userLocation);
+    const upstream = await streamRagChat(userMessage, history, userLocation, sessionId);
 
     const responseHeaders: Record<string, string> = {
       "Content-Type": "text/event-stream; charset=utf-8",
