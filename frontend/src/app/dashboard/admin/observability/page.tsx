@@ -26,7 +26,7 @@ export default async function AdminObservabilityPage() {
           </p>
         </div>
         <Link
-          href="/dashboard/admin"
+          href="/admin"
           className="rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-semibold text-foreground hover:bg-muted"
         >
           ← Back to Admin Portal
