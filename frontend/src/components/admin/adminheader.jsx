@@ -75,6 +75,14 @@ export default function Adminheader({ onPipelineSuccess }) {
         >
           🚨 Alert Testing &amp; Broadcast
         </a>
+
+        {/* AI Agent Observability & Evals Link */}
+        <a
+          href="/dashboard/admin/observability"
+          className="flex items-center gap-1.5 rounded-xl bg-violet-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-violet-800"
+        >
+          📊 Agent Observability &amp; Evals
+        </a>
       </div>
     </div>
   );

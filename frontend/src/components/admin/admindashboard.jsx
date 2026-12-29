@@ -521,12 +521,20 @@ export default function Admindashboard() {
                 <h3 className="font-bold text-white">Rescue Arc Assistant & Document Ingestion</h3>
                 <p className="text-xs text-slate-300">Ingest operational documents into RAG vector storage</p>
               </div>
-              <button
-                onClick={() => setShowChatbotModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <a
+                  href="/dashboard/admin/observability"
+                  className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 transition"
+                >
+                  📊 Observability &amp; Evals
+                </a>
+                <button
+                  onClick={() => setShowChatbotModal(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
             <div className="p-6">
               <RagDocumentUploadForm />
