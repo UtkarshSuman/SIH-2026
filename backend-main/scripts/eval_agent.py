@@ -53,6 +53,9 @@ INTENT_CASES = [
     {"q": "How does AHP weighting methodology work?", "has_loc": False, "expected": "sop"},
     {"q": "List all red zones in Uttarakhand", "has_loc": False, "expected": "hazard_live"},
     {"q": "What is the current status of Joshimath?", "has_loc": False, "expected": "hazard_live"},
+    {"q": "hello", "has_loc": False, "expected": "generic"},
+    {"q": "tell me about you", "has_loc": False, "expected": "generic"},
+    {"q": "what should i do in flood", "has_loc": False, "expected": "guidance"},
 ]
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -182,6 +185,15 @@ def _classify_intent_mirror(question: str, has_location: bool) -> str:
         import re
 
         q = question.lower()
+        if re.match(
+            r"^\s*(?:hi+|hello+|hey+|namaste|good\s+(?:morning|afternoon|evening)|"
+            r"thanks?(?:\s+you)?|thank\s+you|bye+|goodbye|ok(?:ay)?|cool|great|"
+            r"who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+(?:you|yourself)|"
+            r"what\s+can\s+you\s+do|how\s+can\s+you\s+help|help(?:\s+me)?|introduce\s+yourself)"
+            r"[!?. ,]*$",
+            q.strip(),
+        ):
+            return "generic"
         if has_location and re.search(
             r"\b(my location|my area|near me|around me|safe here|here)\b", q
         ):
@@ -194,6 +206,12 @@ def _classify_intent_mirror(question: str, has_location: bool) -> str:
             return "analytics"
         if re.search(r"\b(relocat\w*|evacuat\w*|shelter(?:s)?|route(?:s)?|camp(?:s)?|road(?:s)?)\b", q):
             return "relocation"
+        if re.search(
+            r"\b(what\s+(?:should|to|can)\s+(?:i|we)\s+do|safety\s+tips?|precaution(?:s)?|"
+            r"preparedness|emergency\s+kit|first\s+aid|in\s+a?\s*(?:flood|landslide|cloudburst))\b",
+            q,
+        ):
+            return "guidance"
         return "hazard_live"
 
 

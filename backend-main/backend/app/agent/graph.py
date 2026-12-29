@@ -2,21 +2,26 @@
 app/agent/graph.py — Pure LangGraph multi-step disaster intelligence agent.
 
 Graph topology:
-  START -> router -> agent --(tool_calls & steps < max_steps)--> tools -> agent
-                             --(no tool_calls or max_steps)----> finalize -> END
+  START -> decision --(route == "generic")------> generic -------------> finalize -> END
+                    --(route == "rag_only")-----> rag -----------------> verify -> finalize -> END
+                    --(route == "hybrid_agent")-> agent <--(tools)---> tools
+                                                    --(done/max_steps)-> verify -> finalize -> END
 
 Features:
-  - True multi-step tool loop (up to `max_steps=5`), so the agent can chain:
-    e.g., get_hazard_by_coordinates -> get_relocation_plan -> check_evacuation_routes
-    -> get_zone_trends_and_analytics in one unified turn.
+  - Explicit `decision` node chooses the cheapest, safest execution path:
+      1. `generic`      — greetings & "about you" questions (instant, zero DB/RAG/LLM calls).
+      2. `rag_only`     — safety guides, SOPs & preparedness ("what should I do in a flood?")
+                          using retrieved docs only (no DB tool spiral).
+      3. `hybrid_agent` — live zone/GPS/analytics/relocation/alert queries (multi-step tools).
+  - Forced synthesis fallback if `max_steps` is reached so users never see an empty summary.
   - Zero LangChain dependency (uses LangGraph StateGraph + direct httpx REST).
-  - Read-only tools only (no write/alert/override actions).
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -33,7 +38,7 @@ from app.rag.retriever import retrieve_documents
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_STEPS = 5
+DEFAULT_MAX_STEPS = 4
 TOOL_TIMEOUT_SECONDS = 12.0
 
 AGENT_SYSTEM_PROMPT = """You are the Rescue Arc Disaster Intelligence Agent — a multi-step AI copilot for India's GIS-based hazard monitoring, early warning, and relocation planning platform.
@@ -67,10 +72,48 @@ class AgentStreamMetadata:
     intent: str = "general"
 
 
-def _classify_intent(question: str, has_location: bool) -> str:
-    import re
+_GENERIC_RE = re.compile(
+    r"^\s*(?:hi+|hello+|hey+|namaste|good\s+(?:morning|afternoon|evening)|"
+    r"thanks?(?:\s+you)?|thank\s+you|bye+|goodbye|ok(?:ay)?|cool|great|"
+    r"who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+(?:you|yourself)|"
+    r"what\s+can\s+you\s+do|how\s+can\s+you\s+help|help(?:\s+me)?|introduce\s+yourself)"
+    r"[!?. ,]*$",
+    re.I,
+)
 
+_LIVE_DATA_RE = re.compile(
+    r"\b(my location|my area|near me|around me|safe here|right here|current status|"
+    r"live|score(?:s)?|red zone(?:s)?|yellow zone(?:s)?|green zone(?:s)?|"
+    r"monitored|trend(?:s)?|history|forecast|analytics|escalat\w*|correlat\w*|"
+    r"alert(?:s)?|broadcast(?:s)?|notification(?:s)?|shelter(?:s)?|capacity|"
+    r"route(?:s)?|road(?:s)?|relocation plan|evacuation plan|"
+    r"joshimath|wayanad|kedarnath|gopeshwar|darjeeling|chamoli|rudraprayag|"
+    r"uttarakhand|kerala|assam|odisha|gujarat|bihar|west bengal|tamil nadu|himachal)\b",
+    re.I,
+)
+
+_GUIDANCE_OR_SOP_RE = re.compile(
+    r"\b(sop|ndma|sphere|ahp|policy|guideline(?:s)?|methodology|standard(?:s)?|"
+    r"what\s+(?:should|to|can)\s+(?:i|we)\s+do|"
+    r"how\s+(?:to|should\s+i)\s+(?:prepare|stay\s+safe|survive|respond|handle|protect)|"
+    r"safety\s+tips?|precaution(?:s)?|preparedness|emergency\s+kit|"
+    r"do'?s\s+and\s+don'?ts|first\s+aid|during\s+a?\s*(?:flood|landslide|cloudburst|erosion|earthquake|cyclone)|"
+    r"in\s+a?\s*(?:flood|landslide|cloudburst|erosion|earthquake|cyclone))\b",
+    re.I,
+)
+
+RAG_SYSTEM_PROMPT = """You are the Rescue Arc Disaster Intelligence Assistant.
+Answer the user's preparedness, safety, SOP, or methodology question clearly using the Document Context below (and standard NDMA disaster-safety best practices when documents don't cover every detail).
+- Clearly distinguish between cited ingested documents (mention source title) and general safety guidance.
+- Format cleanly with concise markdown headings and bullet points.
+- Do NOT invent live zone scores, alert statuses, or shelter capacities.
+"""
+
+
+def _classify_intent(question: str, has_location: bool) -> str:
     q = question.lower()
+    if _GENERIC_RE.match(q.strip()):
+        return "generic"
     if has_location and re.search(
         r"\b(my location|my area|near me|around me|safe here|here)\b", q
     ):
@@ -83,7 +126,62 @@ def _classify_intent(question: str, has_location: bool) -> str:
         return "analytics"
     if re.search(r"\b(relocat\w*|evacuat\w*|shelter(?:s)?|route(?:s)?|camp(?:s)?|road(?:s)?)\b", q):
         return "relocation"
+    if _GUIDANCE_OR_SOP_RE.search(q) and not _LIVE_DATA_RE.search(q):
+        return "guidance"
     return "hazard_live"
+
+
+def _decide_route(question: str, intent: str, has_location: bool) -> str:
+    """
+    Decide which execution branch to take:
+      - "generic"      -> instant reply (no DB tools, no RAG, no LLM loop)
+      - "rag_only"     -> retrieve docs + single LLM answer (NO DB tools)
+      - "hybrid_agent" -> multi-step DB + RAG tool-calling agent
+    """
+    q = question.strip()
+    if intent == "generic" or _GENERIC_RE.match(q):
+        return "generic"
+
+    needs_live = bool(_LIVE_DATA_RE.search(q)) or intent in (
+        "location",
+        "alerts",
+        "analytics",
+        "relocation",
+    )
+    is_sop_or_guidance = intent in ("sop", "guidance") or bool(_GUIDANCE_OR_SOP_RE.search(q))
+
+    if is_sop_or_guidance and not needs_live:
+        return "rag_only"
+
+    if is_sop_or_guidance and needs_live:
+        return "hybrid_agent"
+
+    if has_location and re.search(r"\b(my location|my area|near me|safe here|here)\b", q.lower()):
+        return "hybrid_agent"
+
+    return "hybrid_agent"
+
+
+def _retrieve_context(question: str) -> tuple[str, list[str]]:
+    rag_context = "(no matching documents found in the knowledge base)"
+    rag_sources: list[str] = []
+    try:
+        docs = retrieve_documents(question, k=settings.rag_top_k)
+        if docs:
+            parts: list[str] = []
+            for idx, d in enumerate(docs, start=1):
+                title = (
+                    (d.metadata or {}).get("title")
+                    or (d.metadata or {}).get("filename")
+                    or f"Document {idx}"
+                )
+                if title not in rag_sources:
+                    rag_sources.append(title)
+                parts.append(f"[Source: {title}]\n{d.page_content}")
+            rag_context = "\n\n---\n\n".join(parts)
+    except Exception as exc:
+        logger.debug("RAG retrieval skipped: %s", exc)
+    return rag_context, rag_sources
 
 
 def _build_initial_messages(
@@ -130,37 +228,34 @@ def _build_initial_messages(
 # ──────────────────────────────────────────────────────────────────────────────
 # LangGraph Nodes
 # ──────────────────────────────────────────────────────────────────────────────
-def router_node(state: AgentState) -> dict[str, Any]:
+def decision_node(state: AgentState) -> dict[str, Any]:
+    """Classify intent and decide whether to use generic reply, RAG-only, or hybrid agent."""
     question = state["question"]
     history = state.get("history") or []
     user_location = state.get("user_location")
-    intent = _classify_intent(question, bool(user_location))
+    has_loc = bool(user_location)
 
-    rag_context = "(no matching documents found in the vector store)"
+    intent = _classify_intent(question, has_loc)
+    route = _decide_route(question, intent, has_loc)
+
+    rag_context = "(no matching documents found in the knowledge base)"
     rag_sources: list[str] = []
-    if intent in ("sop", "hazard_live"):
-        try:
-            docs = retrieve_documents(question, k=settings.rag_top_k)
-            if docs:
-                parts: list[str] = []
-                for idx, d in enumerate(docs, start=1):
-                    title = (d.metadata or {}).get("title") or (d.metadata or {}).get("filename") or f"Document {idx}"
-                    if title not in rag_sources:
-                        rag_sources.append(title)
-                    parts.append(f"[Source: {title}]\n{d.page_content}")
-                rag_context = "\n\n---\n\n".join(parts)
-        except Exception as exc:
-            logger.debug("Pre-retrieval skipped: %s", exc)
+    if route == "hybrid_agent":
+        rag_context, rag_sources = _retrieve_context(question)
 
-    messages = _build_initial_messages(
-        question=question,
-        history=history,
-        user_location=user_location,
-        rag_context=rag_context,
-        intent=intent,
-    )
+    messages: list[dict[str, Any]] = []
+    if route == "hybrid_agent":
+        messages = _build_initial_messages(
+            question=question,
+            history=history,
+            user_location=user_location,
+            rag_context=rag_context,
+            intent=intent,
+        )
+
     return {
         "intent": intent,
+        "route": route,
         "rag_context": rag_context,
         "rag_sources": rag_sources,
         "messages": messages,
@@ -170,6 +265,86 @@ def router_node(state: AgentState) -> dict[str, Any]:
         "tools_executed": [],
         "tool_events": [],
         "errors": [],
+    }
+
+
+def route_from_decision(state: AgentState) -> str:
+    route = state.get("route") or "hybrid_agent"
+    if route == "generic":
+        return "generic"
+    if route == "rag_only":
+        return "rag"
+    return "agent"
+
+
+def generic_node(state: AgentState) -> dict[str, Any]:
+    """Instant answer for greetings and assistant-info queries (zero DB/RAG/LLM calls)."""
+    q = (state.get("question") or "").strip().lower()
+    if any(k in q for k in ("thank", "thanks")):
+        answer = "You're welcome! Stay safe, and let me know whenever you want to check a hazard zone, shelter, or safety guideline."
+    elif any(k in q for k in ("bye", "goodbye")):
+        answer = "Take care and stay safe! You can return anytime for live hazard updates or emergency guidance."
+    else:
+        answer = (
+            "Hello! I'm the **Rescue Arc Disaster Intelligence Copilot** — a read-only AI assistant "
+            "built for India's GIS-based hazard monitoring and relocation platform.\n\n"
+            "### What I can help you with\n"
+            "- **Live hazard checks:** Current RED/YELLOW/GREEN status and scores for monitored zones or near your GPS location.\n"
+            "- **Safety & SOP guidance:** Flood, landslide, cloudburst preparedness and NDMA / Sphere standards (using our knowledge base — no unnecessary DB calls).\n"
+            "- **Relocation & shelters:** Assigned evacuation plans, Sphere-standard shelter capacities, and route statuses.\n"
+            "- **Trends & alert history:** Risk analytics, historical readings, and recent alert broadcasts.\n\n"
+            "Try asking *\"What should I do during a flood?\"* or *\"List all red zones in Uttarakhand.\"* "
+        )
+    return {
+        "provider": "system",
+        "model": "generic-fast-path",
+        "final_answer": answer,
+        "verification": {
+            "status": "pass",
+            "groundedness_score": 1.0,
+            "is_stale": False,
+            "stale_dates": [],
+            "ungrounded_claim": False,
+            "readonly_violation": False,
+            "warnings": [],
+        },
+    }
+
+
+async def rag_node(state: AgentState) -> dict[str, Any]:
+    """Answer SOP / preparedness questions using retrieved docs only (zero DB tools)."""
+    question = state["question"]
+    history = state.get("history") or []
+    rag_context, rag_sources = _retrieve_context(question)
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": f"{RAG_SYSTEM_PROMPT}\n\nDocument context:\n{rag_context}"}
+    ]
+    for turn in history[-4:]:
+        role = turn.get("role")
+        content = (turn.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": question})
+
+    try:
+        res = await call_llm_with_failover(messages=messages, tools=[])
+    except Exception as exc:
+        err = str(exc)
+        return {
+            "rag_context": rag_context,
+            "rag_sources": rag_sources,
+            "errors": [err],
+            "final_answer": f"⚠️ **Real LLM API call failed.** ({err})",
+        }
+
+    return {
+        "rag_context": rag_context,
+        "rag_sources": rag_sources,
+        "provider": res.provider,
+        "model": res.model,
+        "final_answer": res.content,
+        "step_count": 1,
     }
 
 
@@ -295,26 +470,63 @@ def verify_node(state: AgentState) -> dict[str, Any]:
     }
 
 
-def finalize_node(state: AgentState) -> dict[str, Any]:
+async def finalize_node(state: AgentState) -> dict[str, Any]:
     answer = (state.get("final_answer") or "").strip()
-    if not answer:
-        answer = (
-            "I gathered the available live data but reached the reasoning step limit "
-            "before summarizing. Please try asking a more specific question."
+    if answer:
+        return {"final_answer": answer}
+
+    # If step limit was reached with tool observations already gathered, force one
+    # final synthesis call with tools=[] so the user always gets a real summary.
+    messages = list(state.get("messages") or [])
+    has_tool_outputs = any(m.get("role") == "tool" for m in messages)
+    if has_tool_outputs:
+        try:
+            synth_messages = messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "You have gathered enough data. Do NOT call any more tools. "
+                        "Provide a clear, concise markdown summary answering my question "
+                        "using only the tool outputs and document context above."
+                    ),
+                }
+            ]
+            res = await call_llm_with_failover(messages=synth_messages, tools=[])
+            if (res.content or "").strip():
+                return {
+                    "final_answer": res.content.strip(),
+                    "provider": res.provider,
+                    "model": res.model,
+                }
+        except Exception as exc:
+            logger.warning("Forced synthesis failed: %s", exc)
+
+    return {
+        "final_answer": (
+            "I gathered the available live data but could not complete the final summary. "
+            "Please try asking a more specific question."
         )
-    return {"final_answer": answer}
+    }
 
 
 def _compile_graph():
     builder = StateGraph(AgentState)
-    builder.add_node("router", router_node)
+    builder.add_node("decision", decision_node)
+    builder.add_node("generic", generic_node)
+    builder.add_node("rag", rag_node)
     builder.add_node("agent", agent_node)
     builder.add_node("tools", tools_node)
     builder.add_node("verify", verify_node)
     builder.add_node("finalize", finalize_node)
 
-    builder.add_edge(START, "router")
-    builder.add_edge("router", "agent")
+    builder.add_edge(START, "decision")
+    builder.add_conditional_edges(
+        "decision",
+        route_from_decision,
+        {"generic": "generic", "rag": "rag", "agent": "agent"},
+    )
+    builder.add_edge("generic", "finalize")
+    builder.add_edge("rag", "verify")
     builder.add_conditional_edges(
         "agent",
         should_continue,
@@ -412,16 +624,53 @@ async def stream_agent_sse(
                 if not isinstance(update, dict):
                     continue
 
-                if node_name == "router":
+                if node_name == "decision":
                     intent = update.get("intent") or intent
+                    route = update.get("route") or "hybrid_agent"
                     rag_sources = list(update.get("rag_sources") or [])
+                    route_labels = {
+                        "generic": "Generic reply (skipped DB & RAG)",
+                        "rag_only": "RAG-only (docs only, skipped DB tools)",
+                        "hybrid_agent": "Hybrid agent (DB tools + RAG)",
+                    }
                     yield _sse(
                         {
                             "type": "trace",
-                            "node": "router",
-                            "label": f"Intent detected: {intent}"
-                            + (f" · {len(rag_sources)} doc(s) retrieved" if rag_sources else ""),
+                            "node": "decision",
+                            "label": f"Route: {route_labels.get(route, route)} · intent={intent}",
                             "intent": intent,
+                            "rag_sources": rag_sources,
+                        }
+                    )
+
+                elif node_name == "generic":
+                    provider = update.get("provider") or provider
+                    model = update.get("model") or model
+                    final_answer = update.get("final_answer") or final_answer
+                    verification_report = update.get("verification") or {}
+                    yield _sse(
+                        {
+                            "type": "trace",
+                            "node": "generic",
+                            "label": "Answered instantly via generic node (0 DB/LLM calls)",
+                            "provider": provider,
+                            "model": model,
+                        }
+                    )
+
+                elif node_name == "rag":
+                    agent_step += 1
+                    provider = update.get("provider") or provider
+                    model = update.get("model") or model
+                    rag_sources = list(update.get("rag_sources") or rag_sources)
+                    final_answer = update.get("final_answer") or final_answer
+                    yield _sse(
+                        {
+                            "type": "trace",
+                            "node": "rag",
+                            "label": f"Answered via RAG-only ({len(rag_sources)} doc(s), 0 DB tools)",
+                            "provider": provider,
+                            "model": model,
                             "rag_sources": rag_sources,
                         }
                     )

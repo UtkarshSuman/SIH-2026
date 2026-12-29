@@ -422,8 +422,12 @@ export function ChatWidget() {
                                       <div className="flex items-start gap-1.5 text-slate-700">
                                         <span
                                           className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
-                                            step.node === "router"
+                                            step.node === "decision" || step.node === "router"
                                               ? "bg-blue-500"
+                                              : step.node === "generic"
+                                              ? "bg-slate-400"
+                                              : step.node === "rag"
+                                              ? "bg-sky-500"
                                               : step.node === "tools"
                                               ? "bg-emerald-500"
                                               : step.node === "verify"

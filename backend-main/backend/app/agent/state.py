@@ -11,6 +11,7 @@ class AgentState(TypedDict, total=False):
 
     # Routing & context
     intent: str
+    route: str  # "generic" | "rag_only" | "hybrid_agent"
     rag_context: str
     rag_sources: list[str]
 

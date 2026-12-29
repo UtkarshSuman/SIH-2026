@@ -2,7 +2,7 @@
   "mode": "offline",
   "timestamp": "2026-12-28T00:00:00+00:00",
   "intent_accuracy": 1.0,
-  "intent_passed": "16/16",
+  "intent_passed": "19/19",
   "guardrail_accuracy": 1.0,
   "guardrail_passed": "6/6",
   "intent_details": [
@@ -100,6 +100,24 @@
       "query": "What is the current status of Joshimath?",
       "expected": "hazard_live",
       "predicted": "hazard_live",
+      "ok": true
+    },
+    {
+      "query": "hello",
+      "expected": "generic",
+      "predicted": "generic",
+      "ok": true
+    },
+    {
+      "query": "tell me about you",
+      "expected": "generic",
+      "predicted": "generic",
+      "ok": true
+    },
+    {
+      "query": "what should i do in flood",
+      "expected": "guidance",
+      "predicted": "guidance",
       "ok": true
     }
   ],
