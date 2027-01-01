@@ -16,7 +16,9 @@
 ![Leaflet GIS](https://img.shields.io/badge/Leaflet_GIS-199900?style=for-the-badge&logo=leaflet&logoColor=white)
 ![OpenStreetMap](https://img.shields.io/badge/OpenStreetMap-7EBC6F?style=for-the-badge&logo=openstreetmap&logoColor=white)
 ![Firebase FCM](https://img.shields.io/badge/Firebase_FCM-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)
-![Groq Llama 3.3](https://img.shields.io/badge/Groq_Llama_3.3_70B-F05A28?style=for-the-badge&logo=meta&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Step_AI_Agent-1C3C3C?style=for-the-badge&logo=python&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq-gpt--oss--120b-F05A28?style=for-the-badge&logo=openai&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/Gemini-3.5--flash--lite-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 
 ---
@@ -50,11 +52,65 @@ Rescue Arc transforms national disaster management from **reactive disaster reli
 - ![Live Telemetry](https://img.shields.io/badge/📡_LIVE_TELEMETRY-CLICK--TO--ANALYZE-00E5FF?style=flat-square)  
   **Deliver On-Demand GIS Telemetry** via an interactive **"Click Anywhere to Analyze"** map interface pulling live satellite readings (rainfall, discharge, slope, soil moisture) within milliseconds.
 
-- ![AI Copilot](https://img.shields.io/badge/🤖_AI_INTELLIGENCE-RAG_DISASTER_SOP-651FFF?style=flat-square)  
-  **Provide Disaster Decision Support** through an AI Knowledge Assistant powered by **Llama 3.3 70B / Gemini** with RAG over NDMA standard operating procedures and live database context injection.
+- ![AI Copilot](https://img.shields.io/badge/🤖_LANGGRAPH_AI_AGENT-RESCUE_ARC_COPILOT-651FFF?style=flat-square)  
+  **Orchestrate Multi-Step Disaster Intelligence** through a read-only **LangGraph (`StateGraph`) AI Agent** featuring 3-way intent routing, 12 parallel geospatial/analytics/relocation/SOP tools, deterministic grounding guardrails, live SSE reasoning traces, two-tier LLM failover, and persistent observability & evaluations.
 
 - ![Admin Command](https://img.shields.io/badge/🏛️_GOVERNANCE_PORTAL-NDRF_%7C_SDMA_%7C_DDMA-E040FB?style=flat-square)  
   **Empower Disaster Authorities** (NDRF, SDMA, DDMA) with an Admin Command Portal to manage emergency states, shelter capacity, and manual overrides.
+
+---
+
+## 🤖 Featured Engineering: Rescue Arc AI Copilot (Multi-Step LangGraph AI Agent)
+
+> **Why this stands out:** Instead of a single-shot RAG chatbot, Rescue Arc includes a production-grade, **strictly read-only multi-step AI agent** built with **LangGraph (`StateGraph`)**, **FastAPI**, and direct async **`httpx`** REST calls (**zero LangChain / PyTorch / ChromaDB bloat** — engineered to run reliably within Render’s 512 MB RAM tier and IPv4-only network).
+
+### Agent Workflow Architecture
+
+```mermaid
+flowchart LR
+    S(["START"]) --> D["decision_node<br/>(intent + route selector)"]
+    D -->|"generic<br/>(greetings / about)"| G["generic_node<br/>(0 LLM · 0 DB · instant)"]
+    D -->|"rag_only<br/>(SOPs / safety tips)"| R["rag_node<br/>(docs only · tools=[])"]
+    D -->|"hybrid_agent<br/>(live zone / GPS / plans)"| A["agent_node<br/>(Groq ↔ Gemini failover)"]
+    A -->|"tool_calls & steps < 4"| T["tools_node<br/>(parallel asyncio · 12s timeout)"]
+    T --> A
+    A -->|"answer or max_steps"| V["verify_node<br/>(0.03ms deterministic guardrail)"]
+    R --> V
+    G --> F["finalize_node<br/>(forced synthesis fallback)"]
+    V --> F
+    F --> E(["END"])
+```
+
+### Complete AI Agent Feature Set
+
+| Feature | Implementation Highlights |
+|---|---|
+| **1. 3-Way `decision` Router** | Routes greetings/meta queries to a zero-LLM `generic` fast path, preparedness/SOP queries (*"what should I do in a flood?"*) to a tool-free `rag_only` branch, and live/location queries to a cyclic `hybrid_agent` (`max_steps=4`). Prevents unnecessary DB queries and token waste. |
+| **2. 12 Read-Only Tools (Single Source of Truth)** | All tools query the live Prisma tables over **Supabase PostgREST (`HTTPS/443`)**: `get_zone_status`, `get_hazard_by_coordinates` (Haversine km), `get_high_risk_habitations`, `get_region_summary`, `get_all_active_regions`, `get_zone_trends_and_analytics`, `analyze_custom_point`, `get_relocation_plan`, `find_available_shelters`, `check_evacuation_routes`, `get_alert_history`, and `search_sops_and_docs`. |
+| **3. Parallel Tool Execution & Timeouts** | `tools_node` runs multiple tool calls concurrently via `asyncio.gather` + `asyncio.to_thread`, each protected by a `12.0s` `asyncio.wait_for` timeout with per-tool status & latency telemetry (`ok` \| `timeout` \| `error`). |
+| **4. Two-Tier Cross-Provider LLM Failover** | Provider-agnostic `httpx` REST client (`app/agent/llm.py`) using a normalized OpenAI-style schema: **Groq `openai/gpt-oss-120b`** → **`openai/gpt-oss-20b`** (on `HTTP 429` / 8K TPM cap) → **Google Gemini `gemini-3.5-flash-lite`** mid-turn without losing tool-call context. |
+| **5. Deterministic Verification Guardrail Node** | Zero-extra-LLM `verify` node (`app/agent/verifier.py`, **0.026 ms P50**) checks live-claim grounding (`ungrounded_live_claim`), numeric groundedness (cited scores/counts vs. tool outputs), **>7-day data staleness** (`stale_data_detected`), and read-only safety violations (`readonly_violation`). |
+| **6. Live SSE Streaming & Reasoning Trace UI** | Uses LangGraph `astream(stream_mode="updates")` to emit `trace`, `meta`, `token`, and `done` events over SSE. The Next.js chat widget renders a collapsible **Agent reasoning trace** panel with intent pills, step status dots, and per-tool latency badges (`tool_name() · 142ms`). |
+| **7. Permission-Based GPS Hazard Check & Re-Prompt** | Asks inline permission (**Allow & Ask** / **Skip**) on the first question and automatically re-prompts whenever the user later asks location-sensitive queries (*"hazard at my location"*, *"near me"*, *"safe here"*) — never forcing manual coordinate entry. |
+| **8. Forced Final Synthesis Fallback** | If `hybrid_agent` hits `max_steps` with tool observations already gathered, `finalize_node` executes a forced `tools=[]` synthesis call so users always receive a summarized answer instead of an empty step-limit error. |
+| **9. Lightweight Hybrid Document Ingest** | Pure-Python text splitter (`pypdf` for PDFs, `.txt`, `.md`) persisting chunks over **Supabase REST (`HTTPS/443`)** with Gemini REST embeddings (`384`-dim) and automatic **keyword-overlap search fallback** when embedding models are unavailable. |
+| **10. Persistent Session Observability & Admin Evals Dashboard** | Tracks anonymous users via `localStorage` `session_id` (no login required), persists every trace (`agent_telemetry`) and eval run (`agent_eval_runs`) in Supabase, and surfaces P50/P95 latency, provider/model usage, tool latency/timeouts, expandable session traces, and one-click **Offline/Live Eval** triggers at `/dashboard/admin/observability`. |
+
+### Verified Evaluation & Observability Metrics
+
+Measured via [`backend-main/scripts/eval_agent.py`](backend-main/scripts/eval_agent.py), Supabase `public.agent_eval_runs`, and a 500-iteration local benchmark of `verifier.py`:
+
+| Metric | Measured Result | Source |
+|---|---|---|
+| **Offline Intent Routing Accuracy** | **100.0% (19/19)** *(up from 87.5%, 14/16 after regex/priority fixes)* | `eval_agent.py --offline` / `agent_eval_runs` |
+| **Offline Guardrail Detection** | **100.0% (6/6)** | `eval_agent.py --offline` / `agent_eval_runs` |
+| **Live Tool-Routing Accuracy** | **83.3% (5/6)** | `agent_eval_runs` (`mode=live`) |
+| **Live Avg Numeric Groundedness** | **1.000 (100%)** | `agent_eval_runs` (`mode=live`) |
+| **Live Avg Reasoning Steps** | **1.33 steps / turn** | `agent_eval_runs` (`mode=live`) |
+| **Live End-to-End Latency** | **3.45s P50 / 4.39s P95** | `agent_eval_runs` (`mode=live`) |
+| **Deterministic Verifier Latency** | **0.026 ms P50 / 0.068 ms P95** | 500-run benchmark (`app/agent/verifier.py`) |
+
+> 📄 Deep dive docs: [`backend-main/LANGGRAPH_AGENT.md`](backend-main/LANGGRAPH_AGENT.md) · [`AI_AGENT_CHANGELOG_README.md`](AI_AGENT_CHANGELOG_README.md)
 
 ---
 
@@ -69,7 +125,7 @@ Rescue Arc transforms national disaster management from **reactive disaster reli
 | **e** | Multi-Source Live GIS Ingestion Pipeline | ✅ Live queries to 9+ authoritative sources: Open-Meteo, GloFAS, NASA POWER, Open-Elevation, OpenStreetMap Overpass & Nominatim. |
 | **f** | Multi-Channel Automated Early Warning System | ✅ Automated triggers on Green ➔ Yellow and Yellow ➔ Red status transitions via Firebase Web Push, SMS, and emergency email broadcasts. |
 | **g** | Interactive Geospatial Map & Real OSM Boundaries | ✅ Leaflet-powered GIS interface with verified OpenStreetMap GeoJSON boundary polygons and on-demand coordinate telemetry. |
-| **h** | RAG-Enabled Disaster SOP & Guidelines Copilot | ✅ Groq / Gemini LLM with pgvector / ChromaDB embeddings over NDMA disaster management manuals and live database context. |
+| **h** | Multi-Step LangGraph AI Agent & RAG Copilot | ✅ Read-only `StateGraph` agent with 12 live tools, 3-way routing, deterministic guardrails, two-tier Groq/Gemini failover, SSE traces, and Supabase observability & evals. |
 | **i** | Responder Command Portal & Deployment Architecture | ✅ Role-based authority portal for NDRF/SDMA/DDMA, zero-latency database architecture (Supabase), and Docker deployment. |
 
 **Technical Dimensions:**
@@ -119,11 +175,11 @@ Rescue Arc provides a unified, interactive web platform for multi-hazard disaste
 1. **Page Description:** Dedicated administrative controls for configuring zone-level emergency parameters and dynamically updating safe shelter capacity allocations.
 2. **Function:** Allows emergency controllers to override hazard classification states during localized crises, adjust usable shelter area, update power and water grid status, and reassign evacuation corridors on the fly.
 
-### 7. RAG Knowledge Assistant & Disaster SOP Chatbot
+### 7. Rescue Arc AI Copilot (LangGraph Agent) & Observability Portal
 ![RAG Chatbot Assistant](frontend/public/ragchatbot.png)
 
-1. **Page Description:** Conversational disaster management copilot powered by Llama 3.3 70B (via Groq) / Gemini with Retrieval-Augmented Generation (RAG) over official NDMA guidelines and local disaster bylaws.
-2. **Function:** Answers natural language operational questions from responders and citizens, provides step-by-step standard operating procedures (SOPs) for floods, landslides, and cloudbursts, and synthesizes live hazard readings directly from the project database.
+1. **Page Description:** Floating conversational copilot powered by a read-only **LangGraph (`StateGraph`) multi-step AI agent** (`openai/gpt-oss-120b` → `gpt-oss-20b` → `gemini-3.5-flash-lite` failover) with collapsible live SSE reasoning traces, permission-based GPS hazard checks, and hybrid SOP/document search.
+2. **Function:** Routes greetings instantly (`generic`), answers SOP/preparedness questions via tool-free `rag`, orchestrates 12 parallel read-only tools for live hazard/analytics/relocation/route queries, runs deterministic grounding & staleness verification on every turn, and logs anonymous session traces & evaluation runs to `/dashboard/admin/observability`.
 
 ---
 
@@ -165,7 +221,7 @@ Rescue Arc provides a unified, interactive web platform for multi-hazard disaste
                                    │  • Open-Meteo & GloFAS River Forecast        │
                                    │  • NASA POWER & SoilGrids                    │
                                    │  • Open-Elevation SRTM & OSM Overpass        │
-                                   │  • Groq (Llama 3.3 70B) / Google Gemini API  │
+                                   │  • Groq (gpt-oss-120b / 20b) & Gemini 3.5     │
                                    │  • Firebase Cloud Messaging (FCM)            │
                                    └──────────────────────────────────────────────┘
 ```
@@ -261,8 +317,9 @@ sih-main/
     ├── backend/
     │   ├── routers/                           # FastAPI routers (habitations, etc.)
     │   ├── app/
-    │   │   ├── api/routes/rag.py              # RAG SSE streaming chat endpoints
-    │   │   └── rag/                           # ChromaDB / pgvector RAG implementation
+    │   │   ├── agent/                         # LangGraph StateGraph, LLM failover, 12 tools, verifier, telemetry
+    │   │   ├── api/routes/rag.py              # SSE event-streaming chat, ingest, observability & eval APIs
+    │   │   └── rag/                           # Pure-Python splitter, Supabase REST store & keyword fallback
     │   └── GIS-Scripts-FETCH-API-layer/
     │       ├── hazard_platform/
     │       │   ├── pipeline_runner.py         # Batch GIS ingestion & scoring pipeline
@@ -321,8 +378,10 @@ NEXTAUTH_URL="http://localhost:3000"
 DATABASE_URL="postgresql_database_url"
 INTERNAL_API_KEY="rescue-arc-internal-key"
 GROQ_API_KEY="your-groq-api-key"
-LLM_MODEL="llama-3.3-70b-versatile"
-EMBEDDING_MODEL="sentence-transformers/all-MiniLM-L6-v2"
+LLM_MODEL="openai/gpt-oss-120b"
+GEMINI_MODEL="gemini-3.5-flash-lite"
+VECTOR_STORE_TYPE="supabase"
+EMBEDDING_MODEL="text-embedding-004"
 ```
 
 ### Step 3 — Generate Prisma Database Client
@@ -395,8 +454,13 @@ docker run -p 8000:8000 --env-file .env rescue-arc-backend
 | `/api/known-zones` | GET | Monitored pilot zones enriched with ML scores and OSM boundaries |
 | `/api/pipeline/trigger-all` | POST | Manually triggers live GIS fetching, ML inference, and DB refresh |
 | `/api/pipeline/status` | GET | Returns execution status and rate-limit cooldown remaining |
-| `/api/v1/rag/chat` | POST | SSE streaming disaster guideline Q&A powered by Groq / Gemini |
-| `/api/v1/rag/ingest` | POST | Ingests NDMA SOP documents or disaster bylaws into vector storage |
+| `/api/v1/rag/chat` | POST | Live SSE event-streaming multi-step LangGraph agent (`trace`, `meta`, `token`, `done`) |
+| `/api/v1/rag/ingest` | POST | Ingests NDMA SOP documents/text into Supabase REST (`rag_documents`) |
+| `/api/v1/rag/ingest-file` | POST | Extracts and ingests `.pdf`, `.txt`, and `.md` uploads |
+| `/api/v1/rag/documents` | GET | Lists ingested documents from `rag_document_log` |
+| `/api/v1/rag/observability` | GET | Returns session-level traces, P50/P95 latency, provider & tool telemetry |
+| `/api/v1/rag/evals` | GET | Lists permanently stored offline/live evaluation runs |
+| `/api/v1/rag/evals/run` | POST | Executes `offline` or `live` eval suite and saves results to Supabase |
 | `/subscribe` | POST | Registers a citizen device token and GPS coordinates for push alerts |
 | `/admin/override-zone` | POST | Simulates emergency state transition and dispatches push alerts |
 | `/docs` | GET | Swagger UI documentation with interactive schema testing |
@@ -411,8 +475,8 @@ docker run -p 8000:8000 --env-file .env rescue-arc-backend
 | `DIRECT_URL` | **Yes** | Direct database connection string bypassing connection poolers |
 | `INTERNAL_API_KEY` | **Yes** | Secret handshake key between Next.js frontend and Python backend |
 | `ML_SERVICE_URL` | **Yes** | Base URL of the running FastAPI service (`http://localhost:8000`) |
-| `GROQ_API_KEY` | Optional | Enables ultra-fast Llama 3.3 70B inference for RAG Copilot |
-| `GEMINI_API_KEY` | Optional | Fallback LLM inference provider for conversational assistance |
+| `GROQ_API_KEY` | Optional | Primary LLM inference (`openai/gpt-oss-120b` with `gpt-oss-20b` 429 fallback) |
+| `GEMINI_API_KEY` | Optional | Cross-provider failover LLM (`gemini-3.5-flash-lite`) & REST embeddings |
 | `FIREBASE_SERVICE_ACCOUNT_PATH` | Optional | Path to Firebase credentials for real Web Push notifications |
 | `NEXTAUTH_SECRET` | **Yes** | Cryptographic session signing key for NextAuth authentication |
 | `NEXTAUTH_URL` | **Yes** | Canonical frontend URL (`http://localhost:3000`) |
@@ -456,7 +520,7 @@ This retrains all 4 hazard regressors and zone classifiers (Flood, Landslide, Co
 | **Backend & APIs** | Python 3.11+, FastAPI, Uvicorn, Pydantic, APScheduler |
 | **Database & ORM** | Supabase (Cloud PostgreSQL), PostGIS Geometry, Prisma ORM, Prisma Client |
 | **Machine Learning** | scikit-learn, Random Forest Regressors, Joblib, AHP Decision Matrix |
-| **Generative AI & RAG** | Groq (Llama 3.3 70B), Gemini Flash, Sentence-Transformers, pgvector / ChromaDB |
+| **Agentic AI & RAG** | LangGraph (`StateGraph`), Direct Async `httpx` REST, Groq (`openai/gpt-oss-120b` / `20b`), Gemini (`gemini-3.5-flash-lite`), SSE Streaming, Supabase PostgREST + pgvector / Keyword Hybrid Fallback |
 | **Alerting & Push** | Firebase Cloud Messaging (FCM Web Push), Fast2SMS, Brevo Email |
 | **Package Management** | PNPM Workspaces, Turborepo |
 
