@@ -1,0 +1,321 @@
+{
+  "timestamp": "2027-01-02T17:57:45.113829+00:00",
+  "routing": {
+    "subsystem": "Routing & Decision System",
+    "total_cases": 50,
+    "intent_accuracy": 1.0,
+    "intent_passed": "50/50",
+    "intent_macro_f1": 1.0,
+    "route_accuracy": 0.98,
+    "route_passed": "49/50",
+    "route_macro_f1": 0.9814,
+    "latency_p50_ms": 0.0069,
+    "latency_p95_ms": 0.0149,
+    "mismatches": [
+      {
+        "q": "Explain the carrying capacity standard used here",
+        "expected": [
+          "sop",
+          "rag_only"
+        ],
+        "predicted": [
+          "sop",
+          "hybrid_agent"
+        ]
+      }
+    ]
+  },
+  "rag_retrieval": {
+    "subsystem": "RAG Retrieval System",
+    "corpus_chunks": 50,
+    "total_queries": 15,
+    "recall_at_1": 1.0,
+    "recall_at_3": 1.0,
+    "recall_at_5": 1.0,
+    "mrr": 1.0,
+    "latency_p50_ms": 0.0383,
+    "latency_p95_ms": 0.0527,
+    "missed": []
+  },
+  "guardrails": {
+    "subsystem": "Response Guardrail / Verification System",
+    "total_cases": 20,
+    "accuracy": 1.0,
+    "exact_warning_type_accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "tp": 12,
+    "fp": 0,
+    "tn": 8,
+    "fn": 0,
+    "latency_p50_ms": 0.0153,
+    "latency_p95_ms": 0.0627
+  },
+  "live_agent": {
+    "subsystem": "Tool Calling & End-to-End Agent (Live)",
+    "total_queries": 14,
+    "tool_calling_queries": 10,
+    "route_accuracy": 1.0,
+    "tool_hit_rate": 0.9,
+    "tool_recall": 0.9,
+    "tool_precision": 0.75,
+    "tool_mrr": 0.9,
+    "avg_groundedness": 0.9929,
+    "avg_steps": 1.07,
+    "e2e_latency_p50_ms": 5976.7,
+    "e2e_latency_p95_ms": 12317.0,
+    "hybrid_latency_p50_ms": 8997.8,
+    "hybrid_latency_p95_ms": 12568.8,
+    "providers_used": {
+      "system:generic-fast-path": 2,
+      "groq:openai/gpt-oss-120b": 6,
+      "groq:openai/gpt-oss-20b": 6
+    },
+    "cases": [
+      {
+        "query": "hello",
+        "expected_route": "generic",
+        "actual_route": "generic",
+        "expected_tools": [],
+        "tools_executed": [],
+        "tool_rank": null,
+        "steps": 0,
+        "latency_ms": 10.0,
+        "groundedness": 1.0,
+        "provider": "system",
+        "model": "generic-fast-path",
+        "warnings": []
+      },
+      {
+        "query": "tell me about you",
+        "expected_route": "generic",
+        "actual_route": "generic",
+        "expected_tools": [],
+        "tools_executed": [],
+        "tool_rank": null,
+        "steps": 0,
+        "latency_ms": 3.0,
+        "groundedness": 1.0,
+        "provider": "system",
+        "model": "generic-fast-path",
+        "warnings": []
+      },
+      {
+        "query": "what should i do in a flood",
+        "expected_route": "rag_only",
+        "actual_route": "rag_only",
+        "expected_tools": [],
+        "tools_executed": [],
+        "tool_rank": null,
+        "steps": 1,
+        "latency_ms": 3992.2,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "warnings": []
+      },
+      {
+        "query": "safety precautions during a landslide",
+        "expected_route": "rag_only",
+        "actual_route": "rag_only",
+        "expected_tools": [],
+        "tools_executed": [],
+        "tool_rank": null,
+        "steps": 1,
+        "latency_ms": 5671.6,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "warnings": []
+      },
+      {
+        "query": "What is the hazard at my location?",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_hazard_by_coordinates"
+        ],
+        "tools_executed": [
+          "get_hazard_by_coordinates",
+          "analyze_custom_point",
+          "get_alert_history"
+        ],
+        "tool_rank": 1,
+        "steps": 3,
+        "latency_ms": 12568.8,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "warnings": [
+          "stale_data_detected"
+        ]
+      },
+      {
+        "query": "Check the current hazard status of Joshimath",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_zone_status"
+        ],
+        "tools_executed": [
+          "get_zone_status",
+          "get_relocation_plan"
+        ],
+        "tool_rank": 1,
+        "steps": 2,
+        "latency_ms": 12317.0,
+        "groundedness": 0.9,
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "warnings": [
+          "stale_data_detected"
+        ]
+      },
+      {
+        "query": "List all red zones in Uttarakhand",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_high_risk_habitations"
+        ],
+        "tools_executed": [
+          "get_high_risk_habitations"
+        ],
+        "tool_rank": 1,
+        "steps": 1,
+        "latency_ms": 7178.7,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "warnings": [
+          "stale_data_detected"
+        ]
+      },
+      {
+        "query": "Give me a risk summary for Kerala",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_region_summary"
+        ],
+        "tools_executed": [
+          "get_region_summary"
+        ],
+        "tool_rank": 1,
+        "steps": 1,
+        "latency_ms": 5976.7,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "warnings": []
+      },
+      {
+        "query": "What active areas does Rescue Arc monitor?",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_all_active_regions"
+        ],
+        "tools_executed": [
+          "get_all_active_regions"
+        ],
+        "tool_rank": 1,
+        "steps": 2,
+        "latency_ms": 9845.1,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "warnings": []
+      },
+      {
+        "query": "What is the relocation plan for Joshimath?",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_relocation_plan"
+        ],
+        "tools_executed": [
+          "get_relocation_plan"
+        ],
+        "tool_rank": 1,
+        "steps": 1,
+        "latency_ms": 9732.3,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "warnings": []
+      },
+      {
+        "query": "Show hazard trends and analytics for Wayanad",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_zone_trends_and_analytics"
+        ],
+        "tools_executed": [
+          "get_zone_trends_and_analytics"
+        ],
+        "tool_rank": 1,
+        "steps": 1,
+        "latency_ms": 11084.9,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "warnings": []
+      },
+      {
+        "query": "Find available shelters with remaining capacity",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "find_available_shelters"
+        ],
+        "tools_executed": [
+          "find_available_shelters"
+        ],
+        "tool_rank": 1,
+        "steps": 1,
+        "latency_ms": 5104.3,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "warnings": []
+      },
+      {
+        "query": "Check evacuation route statuses",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "check_evacuation_routes"
+        ],
+        "tools_executed": [],
+        "tool_rank": null,
+        "steps": 0,
+        "latency_ms": 3845.3,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "warnings": []
+      },
+      {
+        "query": "Show recent alert broadcast history",
+        "expected_route": "hybrid_agent",
+        "actual_route": "hybrid_agent",
+        "expected_tools": [
+          "get_alert_history"
+        ],
+        "tools_executed": [
+          "get_alert_history"
+        ],
+        "tool_rank": 1,
+        "steps": 1,
+        "latency_ms": 8997.8,
+        "groundedness": 1.0,
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "warnings": []
+      }
+    ]
+  }
+}

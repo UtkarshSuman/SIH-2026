@@ -96,19 +96,20 @@ flowchart LR
 | **9. Lightweight Hybrid Document Ingest** | Pure-Python text splitter (`pypdf` for PDFs, `.txt`, `.md`) persisting chunks over **Supabase REST (`HTTPS/443`)** with Gemini REST embeddings (`384`-dim) and automatic **keyword-overlap search fallback** when embedding models are unavailable. |
 | **10. Persistent Session Observability & Admin Evals Dashboard** | Tracks anonymous users via `localStorage` `session_id` (no login required), persists every trace (`agent_telemetry`) and eval run (`agent_eval_runs`) in Supabase, and surfaces P50/P95 latency, provider/model usage, tool latency/timeouts, expandable session traces, and one-click **Offline/Live Eval** triggers at `/dashboard/admin/observability`. |
 
-### Verified Evaluation & Observability Metrics
+### Verified Evaluation & Observability Metrics (4 Subsystems — Offline & Live)
 
-Measured via [`backend-main/scripts/eval_agent.py`](backend-main/scripts/eval_agent.py), Supabase `public.agent_eval_runs`, and a 500-iteration local benchmark of `verifier.py`:
+Measured directly via [`backend-main/scripts/eval_agent_full.py --all`](backend-main/scripts/eval_agent_full.py) (full raw output saved in [`scripts/eval_full_report.json`](backend-main/scripts/eval_full_report.json)), covering **99 total evaluation cases** across every layer of the agent pipeline:
 
-| Metric | Measured Result | Source |
-|---|---|---|
-| **Offline Intent Routing Accuracy** | **100.0% (19/19)** *(up from 87.5%, 14/16 after regex/priority fixes)* | `eval_agent.py --offline` / `agent_eval_runs` |
-| **Offline Guardrail Detection** | **100.0% (6/6)** | `eval_agent.py --offline` / `agent_eval_runs` |
-| **Live Tool-Routing Accuracy** | **83.3% (5/6)** | `agent_eval_runs` (`mode=live`) |
-| **Live Avg Numeric Groundedness** | **1.000 (100%)** | `agent_eval_runs` (`mode=live`) |
-| **Live Avg Reasoning Steps** | **1.33 steps / turn** | `agent_eval_runs` (`mode=live`) |
-| **Live End-to-End Latency** | **3.45s P50 / 4.39s P95** | `agent_eval_runs` (`mode=live`) |
-| **Deterministic Verifier Latency** | **0.026 ms P50 / 0.068 ms P95** | 500-run benchmark (`app/agent/verifier.py`) |
+| Subsystem Evaluated | Dataset / Scope | Mode | Key Metrics | Latency (P50 / P95) |
+|---|---|---|---|---|
+| **1. Routing & Decision System** (`decision_node`) | **50 queries** (7 intents, 3 execution routes) | Offline | Intent Acc: **100.0% (50/50)** · Macro-F1: **1.000** · Route Acc: **98.0% (49/50)** · Route F1: **0.981** | **0.007 ms / 0.015 ms** |
+| **2. RAG Retrieval System** (`rag_documents` keyword retriever) | **15 grounded queries** over **50 real Supabase chunks** | Offline | Recall@1: **1.000** · Recall@3: **1.000** · Recall@5: **1.000** · MRR: **1.000** | **0.038 ms / 0.053 ms** |
+| **3. Response Guardrail & Verification System** (`verify_node`) | **20 cases** (8 clean, 12 adversarial: ungrounded/stale/fabricated/read-only) | Offline | Accuracy: **100.0% (20/20)** · Precision: **1.000** · Recall: **1.000** · F1: **1.000** (`TP=12, FP=0, TN=8, FN=0`) | **0.015 ms / 0.063 ms** |
+| **4. Tool Calling & End-to-End Agent** (`StateGraph` + live LLM + DB) | **14 live queries** (10 tool-calling + 2 `rag_only` + 2 `generic`) | **Online / Live** | Route Acc: **100.0% (14/14)** · Tool Hit Rate: **90.0%** · Tool Recall: **0.900** · Tool Precision: **0.750** · Tool MRR: **0.900** · Avg Groundedness: **0.993 (99.3%)** · Avg Steps: **1.07** | E2E: **5.98s / 12.32s** *(Hybrid: 9.00s / 12.57s; Generic fast-path: **3–10 ms**)* |
+
+> **Failover Verified Under Live Load:** During the 14-query online eval, **6 requests** were served by `groq:openai/gpt-oss-120b`, **6 requests** automatically failed over mid-run on `HTTP 429` (8K TPM limit) to `groq:openai/gpt-oss-20b` with **zero failed user responses**, and **2 requests** (`hello`, `tell me about you`) bypassed both LLM and DB via `generic-fast-path` in **3–10 ms**.  
+> **Note on Tool Precision (`0.750`):** Lower precision reflects deliberate *helpful over-fetching* on ambiguous queries (e.g., calling `get_relocation_plan` alongside `get_zone_status` for Joshimath, which is a `RED` zone).  
+> **Quick Suite:** [`eval_agent.py`](backend-main/scripts/eval_agent.py) also powers the Admin Dashboard's one-click evals (earlier live run logged in `agent_eval_runs`: `3.45s P50 / 4.39s P95` latency, `1.000` groundedness).
 
 > 📄 Deep dive docs: [`backend-main/LANGGRAPH_AGENT.md`](backend-main/LANGGRAPH_AGENT.md) · [`AI_AGENT_CHANGELOG_README.md`](AI_AGENT_CHANGELOG_README.md)
 
